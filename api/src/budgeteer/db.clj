@@ -7,10 +7,10 @@
             [com.stuartsierra.component :as component]
             [hugsql.adapter.next-jdbc :as next-adapter]
             [hugsql.core :as hugsql]
+            [java-time.api :as jt]
             [next.jdbc :as jdbc]
             [ragtime.core :as ragtime]
-            [ragtime.next-jdbc :as ragtime-jdbc])
-  (:import (java.time LocalDateTime)))
+            [ragtime.next-jdbc :as ragtime-jdbc]))
 
 (hugsql/def-db-fns "sql/health.sql"
   {:adapter (next-adapter/hugsql-adapter-next-jdbc)})
@@ -27,8 +27,8 @@
     (.mkdirs parent)))
 
 (defrecord Database [path datasource clock]
-  ;; clock (optional): a zero-arg fn returning a LocalDateTime, used to name the
-  ;; backup. Defaults to (LocalDateTime/now) in the JVM's default zone.
+  ;; clock (optional): a zero-arg fn returning a local date-time, used to name the
+  ;; backup. Defaults to (jt/local-date-time), the JVM's default zone.
   component/Lifecycle
   (start [this]
     (if datasource
@@ -37,7 +37,7 @@
         (ensure-parent-dir! path)
         ;; Back up an existing file before anything opens it or migrates it.
         ;; If the backup throws, start fails and migrations never run.
-        (backup/backup! path (if clock (clock) (LocalDateTime/now)))
+        (backup/backup! path (if clock (clock) (jt/local-date-time)))
         (let [ds (jdbc/get-datasource {:dbtype "sqlite" :dbname path})]
           (migrate! ds)
           (assoc this :datasource ds)))))

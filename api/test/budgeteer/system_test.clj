@@ -1,10 +1,12 @@
 (ns budgeteer.system-test
-  (:require [budgeteer.db :as db]
+  (:require [babashka.fs :as fs]
+            [budgeteer.db :as db]
             [budgeteer.test-system :as ts :refer [http-get with-system]]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [com.stuartsierra.component :as component]
+            [java-time.api :as jt]
             [next.jdbc]))
 
 (deftest health-over-http
@@ -58,50 +60,50 @@
 
 ;; --- backup on start ---------------------------------------------------------
 
-(defn- backups-dir ^java.io.File [path]
-  (io/file (.getParentFile (io/file path)) "backups"))
+(defn- backups-dir [path]
+  (fs/path (fs/parent path) "backups"))
 
 (defn- backup-files [path]
-  (sort-by #(.getName ^java.io.File %) (seq (.listFiles (backups-dir path)))))
+  (sort-by fs/file-name (fs/list-dir (backups-dir path))))
 
 (defn- file-bytes [f]
-  (vec (java.nio.file.Files/readAllBytes (.toPath (io/file f)))))
+  (vec (fs/read-all-bytes f)))
 
 (deftest backup-on-start
   (let [path (ts/temp-db-path)]
     (testing "first start on a new path: no backups/ folder"
       (with-system [sys path]
         (is (= 200 (:status (http-get sys "/api/health")))))
-      (is (.exists (io/file path)))
-      (is (not (.exists (backups-dir path)))))
+      (is (fs/exists? path))
+      (is (not (fs/exists? (backups-dir path)))))
     (let [after-first-stop (file-bytes path)]
       (testing "second start on the same path: one backup, identical to the file after the first stop"
         (with-system [sys path]
           (is (= 200 (:status (http-get sys "/api/health")))))
         (let [files (backup-files path)]
           (is (= 1 (count files)))
-          (is (re-matches #"budgeteer-\d{8}-\d{6}(-\d+)?\.db" (.getName ^java.io.File (first files))))
+          (is (re-matches #"budgeteer-\d{8}-\d{6}(-\d+)?\.db" (fs/file-name (first files))))
           (is (= after-first-stop (file-bytes (first files))))))
       (testing "a third immediate start: two distinct backups"
         (with-system [sys path]
           (is (= 200 (:status (http-get sys "/api/health")))))
         (let [files (backup-files path)]
           (is (= 2 (count files)))
-          (is (= 2 (count (set (map #(.getName ^java.io.File %) files))))))))))
+          (is (= 2 (count (set (map fs/file-name files))))))))))
 
 (deftest backup-same-second-gets-suffix
   (let [path  (ts/temp-db-path)
-        now   (java.time.LocalDateTime/of 2026 12 1 8 30 0)
+        now   (jt/local-date-time 2026 12 1 8 30 0)
         clock (constantly now)]
     (dotimes [_ 3]
       (with-system [_sys path {:db {:clock clock}}]))
     (is (= ["budgeteer-20261201-083000-2.db" "budgeteer-20261201-083000.db"]
-           (map #(.getName ^java.io.File %) (backup-files path))))))
+           (map fs/file-name (backup-files path))))))
 
 (defn- hand-made-sqlite!
   "A SQLite file with one table and a row, and no Ragtime migrations applied."
   [path]
-  (.mkdirs (.getParentFile (io/file path)))
+  (fs/create-dirs (fs/parent path))
   (let [ds (next.jdbc/get-datasource {:dbtype "sqlite" :dbname path})]
     (ts/create-fixture-table! ds)
     (ts/insert-fixture-row! ds {:note "real history"}))
@@ -121,11 +123,11 @@
 (deftest failed-backup-blocks-start
   (let [path   (ts/temp-db-path)
         before (hand-made-sqlite! path)]
-    (spit (backups-dir path) "a file where backups/ should be")
+    (spit (str (backups-dir path)) "a file where backups/ should be")
     (let [e (try (ts/start! path) nil (catch Exception e e))
           messages (->> e (iterate ex-cause) (take-while some?) (map ex-message))]
       (is (some? e) "start fails")
-      (is (some #(and % (str/includes? % (.getPath (io/file (backups-dir path) "budgeteer-")))) messages)
+      (is (some #(and % (str/includes? % (str (fs/path (backups-dir path) "budgeteer-")))) messages)
           "the exception names the backup path"))
     (is (= before (file-bytes path)) "the database file is untouched")
     (let [ds (next.jdbc/get-datasource {:dbtype "sqlite" :dbname path})]
