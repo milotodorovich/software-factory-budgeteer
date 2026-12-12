@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "additionalDirectories": [
+      "../software-factory-budgeteer.worktrees"
+    ],
+    "allow": [
+      "Bash(git *)",
+      "Bash(gh *)",
+      "Bash(node *)",
+      "Bash(npm *)",
+      "Bash(npx *)",
+      "Bash(agent-browser *)",
+      "Bash(mkdir *)",
+      "Bash(head *)",
+      "Bash(ls *)",
+      "Bash(clojure *)",
+      "Bash(clj *)",
+      "Bash(java *)",
+      "Bash(bin/test*)",
+      "Bash(./bin/test*)",
+      "Bash(docker *)"
+    ]
+  }
+}

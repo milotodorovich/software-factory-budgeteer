@@ -2,3 +2,7 @@ factory/board.json
 factory/backlog.md
 factory/inbox/
 factory/jobs/
+
+# Budgeteer data: never commit real financial data
+data/
+api/data/
