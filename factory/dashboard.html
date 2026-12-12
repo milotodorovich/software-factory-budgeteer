@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory</title>
+<style>
+  :root {
+    --paper: #f3f0e8; --card: #fbfaf6; --ink: #1c1b19; --muted: #77716a; --rule: #dcd6ca; --rule-strong: #c4bdae;
+    --signal: #e0502a; --signal-wash: #fbe7df; --pass: #2e7a4c; --changes: #b4731a; --pending: #b9b2a5; --link: #1f5fa8;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: "Avenir Next", "Avenir", "Segoe UI Variable Text", "Helvetica Neue", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #161614; --card: #1f1e1b; --ink: #ece8df; --muted: #9a948a; --rule: #2f2d29; --rule-strong: #45423c;
+            --signal: #ff6a3d; --signal-wash: #3a2018; --pass: #5fbf85; --changes: #e0a24a; --pending: #5a564f; --link: #7db3f0; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--paper); color: var(--ink); font: 14px/1.45 var(--sans);
+    background-image: linear-gradient(var(--rule) 1px, transparent 1px), linear-gradient(90deg, var(--rule) 1px, transparent 1px);
+    background-size: 48px 48px; background-position: -1px -1px; background-attachment: fixed;
+  }
+  body::before { content: ""; position: fixed; inset: 0; background: var(--paper); opacity: .82; pointer-events: none; z-index: -1; }
+  a { color: var(--link); }
+  button { font: inherit; cursor: pointer; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 22px 28px 60px; }
+
+  /* top strip */
+  header { display: flex; align-items: baseline; gap: 14px; font-family: var(--mono); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  header .name { color: var(--ink); font-weight: 700; letter-spacing: .12em; }
+  header .grow { flex: 1; }
+  .mode { border: 1px solid var(--rule-strong); border-radius: 99px; padding: 1px 9px; }
+  .mode.auto { border-color: var(--pass); color: var(--pass); }
+  .mode.next { border-color: var(--changes); color: var(--changes); }
+  .live::before { content: "●"; margin-right: 6px; color: var(--pass); }
+  .live.down::before { color: var(--signal); }
+
+  /* banner */
+  .banner { margin: 18px 0 22px; display: grid; grid-template-columns: 1fr auto; gap: 8px 28px; align-items: end; border-top: 3px solid var(--ink); padding-top: 16px; }
+  .banner .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+  .banner h1 { margin: 2px 0 4px; font-size: 34px; line-height: 1.1; font-weight: 600; letter-spacing: -.02em; }
+  .banner p { margin: 0; color: var(--muted); max-width: 70ch; }
+  .banner .actions { display: flex; gap: 10px; }
+  .banner .alert { grid-column: 1 / -1; color: var(--signal); font-weight: 600; }
+  .btn { border: 1.5px solid var(--ink); background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 3px; font-weight: 600; text-decoration: none; display: inline-block; }
+  .btn.ghost { background: transparent; color: var(--ink); }
+  .btn:hover { filter: brightness(1.15); }
+  .btn:disabled { opacity: .5; cursor: default; }
+
+  /* intake */
+  .intake { display: grid; grid-template-columns: minmax(320px, 520px) 1fr; gap: 28px; align-items: start; margin-bottom: 26px; }
+  form.add { display: flex; border: 1.5px solid var(--ink); border-radius: 3px; background: var(--card); }
+  form.add input { flex: 1; border: 0; background: transparent; padding: 10px 12px; font: inherit; color: var(--ink); outline: none; min-width: 0; }
+  form.add button { border: 0; border-left: 1.5px solid var(--ink); background: transparent; padding: 0 16px; font-weight: 600; color: var(--ink); }
+  form.add button:hover { background: var(--ink); color: var(--paper); }
+  .formmsg { font-size: 12px; color: var(--muted); min-height: 18px; margin-top: 4px; }
+  .inbox { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-height: 40px; }
+  .inbox .label { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin-right: 4px; }
+  .idea { display: inline-flex; gap: 8px; align-items: center; border: 1px solid var(--rule-strong); background: var(--card); border-radius: 3px; padding: 5px 10px; font-size: 13px; }
+  .idea .num { font-family: var(--mono); color: var(--muted); font-size: 12px; }
+  .idea .st { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .idea.grilling { border-color: var(--changes); }
+  .idea.grilling .st { color: var(--changes); }
+  .empty-note { color: var(--muted); font-size: 13px; }
+
+  /* board */
+  .board { overflow-x: auto; border: 1px solid var(--rule-strong); background: var(--card); border-radius: 4px; }
+  .grid { display: grid; grid-template-columns: repeat(8, minmax(168px, 1fr)); min-width: 1360px; }
+  .col-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--rule-strong); border-right: 1px solid var(--rule); font-family: var(--mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); display: flex; justify-content: space-between; }
+  .col-head b { color: var(--ink); font-weight: 600; }
+  .col-head.needs-human { background: var(--signal-wash); color: var(--signal); }
+  .col-head.needs-human b { color: var(--signal); }
+  .lane-head { grid-column: 1 / -1; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--paper); font-size: 12px; display: flex; gap: 10px; align-items: baseline; }
+  .lane-head .spec { font-family: var(--mono); font-weight: 600; }
+  .lane-head a { font-size: 12px; }
+  .cell { padding: 8px; border-right: 1px solid var(--rule); border-bottom: 1px solid var(--rule); min-height: 84px; display: flex; flex-direction: column; gap: 8px; }
+  .cell.needs-human { background: color-mix(in srgb, var(--signal-wash) 55%, transparent); }
+  .placeholder { grid-column: 1 / -1; padding: 28px; text-align: center; color: var(--muted); }
+
+  .card { text-align: left; width: 100%; border: 1px solid var(--rule-strong); border-left: 3px solid var(--ink); background: var(--card); border-radius: 3px; padding: 8px 10px; color: var(--ink); animation: in .35s ease both; }
+  .card:hover { border-color: var(--ink); box-shadow: 0 2px 0 var(--rule-strong); }
+  .card .top { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+  .card .num { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .card .title { font-weight: 600; font-size: 13.5px; line-height: 1.25; margin: 1px 0 4px; }
+  .card .meta { font-size: 12px; color: var(--muted); }
+  .card.queued, .card.merged { border-left-color: var(--rule-strong); }
+  .card.merged .title { color: var(--muted); }
+  .card.blocked { border-left-style: dashed; border-left-color: var(--muted); }
+  .card.spec, .card.build, .card.review, .card.approve { border-left-color: var(--changes); }
+  .card.needs-human { border: 1.5px solid var(--signal); border-left-width: 4px; box-shadow: 0 0 0 3px var(--signal-wash); }
+  .card.needs-human .reason { color: var(--signal); font-size: 12px; font-weight: 600; }
+  .card .pr { font-family: var(--mono); font-size: 12px; }
+  .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--changes); animation: pulse 1.2s ease-in-out infinite; }
+
+  .rounds { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
+  .round { display: flex; gap: 4px; align-items: center; font-family: var(--mono); font-size: 10.5px; }
+  .round .r { color: var(--muted); width: 18px; }
+  .chip { border-radius: 2px; padding: 0 5px; line-height: 16px; border: 1px solid var(--pending); color: var(--muted); }
+  .chip.PASS { background: var(--pass); border-color: var(--pass); color: #fff; }
+  .chip.CHANGES { background: var(--changes); border-color: var(--changes); color: #fff; }
+  .chip.invalid { border-color: var(--signal); color: var(--signal); }
+  .chip.pending { border-style: dashed; }
+
+  /* drawer */
+  .scrim { position: fixed; inset: 0; background: rgba(20, 18, 15, .25); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .scrim.open { opacity: 1; pointer-events: auto; }
+  aside { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 94vw); background: var(--card); border-left: 1.5px solid var(--ink); transform: translateX(100%); transition: transform .25s ease; display: flex; flex-direction: column; }
+  aside.open { transform: none; }
+  aside .head { padding: 16px 20px 10px; border-bottom: 1px solid var(--rule-strong); }
+  aside .head .num { font-family: var(--mono); color: var(--muted); font-size: 12px; }
+  aside .head h2 { margin: 2px 0 8px; font-size: 20px; }
+  aside .close { float: right; border: 0; background: none; font-size: 22px; color: var(--muted); line-height: 1; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tab { border: 1px solid var(--rule-strong); background: transparent; color: var(--ink); border-radius: 2px; padding: 2px 8px; font-family: var(--mono); font-size: 11.5px; }
+  .tab.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .doc { padding: 6px 24px 40px; overflow-y: auto; flex: 1; }
+  .md h1, .md h2, .md h3 { line-height: 1.2; margin: 1.2em 0 .4em; }
+  .md h1 { font-size: 22px; } .md h2 { font-size: 17px; } .md h3 { font-size: 15px; }
+  .md code { font-family: var(--mono); font-size: 12.5px; background: var(--paper); padding: 1px 4px; border-radius: 2px; }
+  .md pre { background: var(--paper); border: 1px solid var(--rule); padding: 10px 12px; overflow-x: auto; border-radius: 3px; }
+  .md pre code { background: none; padding: 0; }
+  .md blockquote { margin: 0; padding-left: 12px; border-left: 3px solid var(--rule-strong); color: var(--muted); }
+  .md table { border-collapse: collapse; } .md td, .md th { border: 1px solid var(--rule-strong); padding: 3px 8px; text-align: left; }
+  .md img { max-width: 100%; border: 1px solid var(--rule); }
+  .verdict-PASS { color: var(--pass); font-weight: 700; } .verdict-CHANGES { color: var(--changes); font-weight: 700; }
+
+  @keyframes in { from { opacity: 0; transform: translateY(4px); } }
+  @keyframes pulse { 50% { opacity: .25; } }
+  @media (max-width: 860px) { .intake, .banner { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <span class="name" id="name">factory</span>
+    <span id="mode" class="mode">idle</span>
+    <span class="grow"></span>
+    <span id="live" class="live">live</span>
+  </header>
+  <section class="banner" id="banner"></section>
+  <section class="intake">
+    <div>
+      <form class="add" id="add">
+        <input id="idea" name="idea" maxlength="500" autocomplete="off" placeholder="Add work: one line, e.g. “export transactions to CSV”" aria-label="Add work">
+        <button type="submit">Add work</button>
+      </form>
+      <div class="formmsg" id="formmsg"></div>
+    </div>
+    <div class="inbox" id="inbox"></div>
+  </section>
+  <section class="board"><div class="grid" id="grid"></div></section>
+</div>
+<div class="scrim" id="scrim"></div>
+<aside id="drawer" aria-label="Job files">
+  <div class="head"><button class="close" id="close" aria-label="Close">×</button><div id="dhead"></div><div class="tabs" id="tabs"></div></div>
+  <div class="doc md" id="doc"></div>
+</aside>
+
+<script>
+// ---------- pure logic (tested in factory/test/dashboard.test.mjs) ----------
+
+var STAGES = ['queued', 'blocked', 'spec', 'build', 'review', 'approve', 'merged', 'needs-human'];
+var STAGE_LABEL = { queued: 'Queued', blocked: 'Blocked', spec: 'Spec', build: 'Build', review: 'Review', approve: 'Approve', merged: 'Merged', 'needs-human': 'Needs human' };
+var REVIEWERS = { security: 'sec', code: 'code', ux: 'ux', ui: 'ui' };
+var WORKING = { spec: 1, build: 1, review: 1, approve: 1 };
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+}
+function num(id) { return String(id).slice(0, 4); }
+function title(id) { var t = String(id).slice(5).replace(/-/g, ' '); return t ? t.charAt(0).toUpperCase() + t.slice(1) : String(id); }
+function safeUrl(u) { return /^https?:\/\//i.test(String(u || '')) ? String(u) : ''; }
+
+// The banner: what state the project is in and the one next step.
+function bannerFor(status, inbox) {
+  status = status || {}; inbox = inbox || [];
+  var mode = status.mode || 'idle';
+  var direction = inbox.filter(function (i) { return i.kind === 'direction'; })[0];
+  var b;
+  if (status.state === 'empty' || status.state === 'unmapped') {
+    var empty = status.state === 'empty';
+    b = empty
+      ? { state: 'empty', eyebrow: 'New project', title: 'Set the direction', text: 'Nothing here yet. The direction grill settles product intent, stack, test and run commands, conventions and risks, then plans the first features.' }
+      : { state: 'unmapped', eyebrow: 'Existing code, no project.md', title: 'Map this project', text: 'The orchestrator inspects the code, drafts factory/project.md, and confirms what the code can’t answer in a short grill.' };
+    if (direction) {
+      b.text = direction.grillUrl ? 'The direction grill is open. Answer it in its tab.' : 'Waiting for the orchestrator to open the direction grill. Is /factory running?';
+      b.actions = direction.grillUrl ? [{ kind: 'link', label: 'Open the grill', href: safeUrl(direction.grillUrl) }] : [];
+    } else {
+      b.actions = [{ kind: 'direction', label: empty ? 'Set the direction' : 'Map the project', idea: empty ? 'Set the direction' : 'Map the existing project' }];
+    }
+  } else if (status.state === 'add-work') {
+    b = { state: 'add-work', eyebrow: 'Backlog empty', title: 'Add work', text: 'Describe an idea in one line below. Every piece of work starts as a grill.', actions: [{ kind: 'focus', label: 'Add work' }] };
+  } else if (status.state === 'ready') {
+    var n = (status.backlog && status.backlog.ready || []).length;
+    b = mode === 'auto'
+      ? { state: 'ready', eyebrow: 'Auto mode', title: 'Building in auto mode', text: n + ' ready in the backlog; the next one starts on its own.', actions: [{ kind: 'command', command: 'idle', label: 'Stop after current', ghost: true }] }
+      : { state: 'ready', eyebrow: n + ' ready', title: n === 1 ? 'One feature is ready' : n + ' features are ready', text: 'Run next builds the first ready item and stops. Run auto keeps going hands-off while you grill the next idea.',
+          actions: [{ kind: 'command', command: 'next', label: 'Run next' }, { kind: 'command', command: 'auto', label: 'Run auto', ghost: true }] };
+  } else if (status.state === 'building') {
+    b = { state: 'building', eyebrow: 'Building · ' + mode, title: 'Building', text: mode === 'auto' ? 'Hands-off: ready items keep starting until the backlog is empty.' : 'The current job runs to the end, then the line stops.',
+          actions: mode === 'auto' ? [{ kind: 'command', command: 'idle', label: 'Stop after current', ghost: true }] : [{ kind: 'command', command: 'auto', label: 'Switch to auto', ghost: true }] };
+  } else {
+    b = { state: 'unknown', eyebrow: 'Connecting', title: 'Loading…', text: '', actions: [] };
+  }
+  var nh = status.needsHuman || [];
+  if (nh.length) b.alert = nh.length === 1 ? '1 job needs you: ' + nh[0] : nh.length + ' jobs need you: ' + nh.join(', ');
+  return b;
+}
+
+function renderBanner(b) {
+  var acts = (b.actions || []).map(function (a) {
+    if (a.kind === 'link') return '<a class="btn" target="_blank" rel="noopener" href="' + esc(a.href) + '">' + esc(a.label) + '</a>';
+    return '<button class="btn' + (a.ghost ? ' ghost' : '') + '" data-action="' + esc(a.kind) + '"' +
+      (a.command ? ' data-command="' + esc(a.command) + '"' : '') + (a.idea ? ' data-idea="' + esc(a.idea) + '"' : '') + '>' + esc(a.label) + '</button>';
+  }).join('');
+  return '<div><div class="eyebrow">' + esc(b.eyebrow) + '</div><h1 data-state="' + esc(b.state) + '">' + esc(b.title) + '</h1><p>' + esc(b.text) + '</p></div>' +
+    '<div class="actions">' + acts + '</div>' + (b.alert ? '<div class="alert">' + esc(b.alert) + '</div>' : '');
+}
+
+// Ideas waiting for or in a grill: inbox files merged with the orchestrator's view of them.
+function mergeInbox(files, boardInbox) {
+  var byId = {}; var out = [];
+  (boardInbox || []).forEach(function (i) { byId[i.id] = i; });
+  (files || []).forEach(function (f) {
+    var b = byId[f.id] || {};
+    if (f.designed && !b.status) return;
+    if (b.status === 'done') return;
+    out.push({ id: f.id, idea: f.idea, kind: f.kind || b.kind || '', status: b.status || 'waiting', grillUrl: b.grillUrl || '' });
+    delete byId[f.id];
+  });
+  Object.keys(byId).forEach(function (id) { var b = byId[id]; if (b.status && b.status !== 'done') out.push({ id: id, idea: b.idea || '', kind: b.kind || '', status: b.status, grillUrl: b.grillUrl || '' }); });
+  return out.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+}
+
+function renderInbox(items) {
+  if (!items.length) return '<span class="label">Inbox</span><span class="empty-note">empty</span>';
+  return '<span class="label">Inbox</span>' + items.map(function (i) {
+    var url = safeUrl(i.grillUrl);
+    return '<span class="idea ' + esc(i.status) + '"><span class="num">' + esc(i.id) + '</span>' + esc(i.idea) +
+      ' <span class="st">' + esc(i.status) + '</span>' + (url ? ' <a target="_blank" rel="noopener" href="' + esc(url) + '">open grill ↗</a>' : '') + '</span>';
+  }).join('');
+}
+
+// Board jobs win; backlog items that have no job yet show as queued or blocked.
+function mergeJobs(board, backlog) {
+  var jobs = ((board && board.jobs) || []).map(function (j) { return Object.assign({}, j); });
+  var seen = {}; jobs.forEach(function (j) { seen[num(j.id)] = j; });
+  var merged = {};
+  (backlog || []).forEach(function (i) { if (i.done) merged[num(i.id)] = 1; });
+  jobs.forEach(function (j) { if (j.stage === 'merged') merged[num(j.id)] = 1; });
+  (backlog || []).forEach(function (i) {
+    var j = seen[num(i.id)];
+    if (j) { if (!j.spec && i.spec) j.spec = i.spec; if (!j.depends) j.depends = i.depends; return; }
+    var waits = (i.depends || []).filter(function (d) { return !merged[num(d)]; });
+    jobs.push({ id: i.id, stage: i.done ? 'merged' : waits.length ? 'blocked' : 'queued', blockedBy: waits, depends: i.depends, spec: i.spec });
+  });
+  return jobs.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
+}
+
+function groupBySpec(jobs) {
+  var groups = []; var at = {};
+  jobs.forEach(function (j) {
+    var key = j.spec || '';
+    if (!(key in at)) { at[key] = groups.length; groups.push({ spec: key, jobs: [] }); }
+    groups[at[key]].jobs.push(j);
+  });
+  return groups.sort(function (a, b) { return (a.spec === '') - (b.spec === '') || (a.spec < b.spec ? -1 : 1); });
+}
+
+function roundsOf(job) {
+  var rounds = (job.rounds || []).slice();
+  if (job.reviews && (job.round || 1) > rounds.length) rounds[(job.round || 1) - 1] = job.reviews;
+  return rounds;
+}
+
+function renderChips(job) {
+  var rounds = roundsOf(job);
+  if (!rounds.length) return '';
+  return '<div class="rounds">' + rounds.map(function (r, i) {
+    if (!r) return '';
+    return '<div class="round"><span class="r">R' + (i + 1) + '</span>' + Object.keys(REVIEWERS).filter(function (k) { return k in r; }).map(function (k) {
+      var v = r[k] === 'PASS' || r[k] === 'CHANGES' || r[k] === 'invalid' ? r[k] : 'pending';
+      return '<span class="chip ' + v + '" title="' + esc(k + ': ' + r[k]) + '">' + REVIEWERS[k] + '</span>';
+    }).join('') + '</div>';
+  }).join('') + '</div>';
+}
+
+function renderCard(job) {
+  var stage = STAGES.indexOf(job.stage) >= 0 ? job.stage : 'queued';
+  var meta = '';
+  if (stage === 'blocked') meta = 'waits on ' + esc((job.blockedBy || job.depends || []).join(', ') || '?');
+  else if (stage === 'review' && job.round) meta = 'round ' + esc(job.round) + (job.app && job.app.url ? ' · <span>app :' + esc(job.app.port) + '</span>' : '');
+  else if (job.depends && job.depends.length && stage === 'queued') meta = 'after ' + esc(job.depends.join(', '));
+  var pr = job.pr ? (job.prUrl && safeUrl(job.prUrl) ? '<a class="pr" target="_blank" rel="noopener" href="' + esc(job.prUrl) + '">PR #' + esc(job.pr) + ' ↗</a>' : '<span class="pr">PR #' + esc(job.pr) + '</span>') : '';
+  return '<button class="card ' + stage + '" data-job="' + esc(job.id) + '">' +
+    '<div class="top"><span class="num">' + esc(num(job.id)) + '</span>' + (WORKING[stage] ? '<span class="working" title="in progress"></span>' : '') + '</div>' +
+    '<div class="title">' + esc(title(job.id)) + '</div>' +
+    (stage === 'needs-human' && job.reason ? '<div class="reason">' + esc(job.reason) + '</div>' : '') +
+    (meta ? '<div class="meta">' + meta + '</div>' : '') + renderChips(job) + (pr ? '<div>' + pr + '</div>' : '') + '</button>';
+}
+
+function renderBoard(jobs) {
+  var counts = {}; STAGES.forEach(function (s) { counts[s] = 0; });
+  jobs.forEach(function (j) { counts[STAGES.indexOf(j.stage) >= 0 ? j.stage : 'queued']++; });
+  var html = STAGES.map(function (s, i) {
+    return '<div class="col-head ' + s + '"><span>' + String(i + 1).padStart(2, '0') + ' <b>' + STAGE_LABEL[s] + '</b></span><span>' + (counts[s] || '') + '</span></div>';
+  }).join('');
+  if (!jobs.length) return html + '<div class="placeholder">No jobs yet. Grilled features land here and move left to right.</div>';
+  groupBySpec(jobs).forEach(function (g) {
+    var name = g.spec ? g.spec.replace(/^specs\//, '').replace(/\.md$/, '') : 'Standalone features';
+    html += '<div class="lane-head"><span class="spec">' + esc(name) + '</span>' +
+      (g.spec ? '<a href="#" data-spec="' + esc(g.spec.replace(/^specs\//, '')) + '">read spec</a>' : '') +
+      '<span class="empty-note">' + g.jobs.length + (g.jobs.length === 1 ? ' feature' : ' features') + '</span></div>';
+    STAGES.forEach(function (s) {
+      html += '<div class="cell ' + s + '">' + g.jobs.filter(function (j) { return (STAGES.indexOf(j.stage) >= 0 ? j.stage : 'queued') === s; }).map(renderCard).join('') + '</div>';
+    });
+  });
+  return html;
+}
+
+// Small markdown renderer: headings, lists, quotes, code, tables, links, emphasis.
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a target="_blank" rel="noopener" href="$2">$1</a>')
+    .replace(/^VERDICT:\s*(PASS|CHANGES)/, '<span class="verdict-$1">VERDICT: $1</span>');
+}
+function md(text) {
+  var lines = String(text || '').replace(/\r/g, '').split('\n');
+  var out = []; var i = 0;
+  while (i < lines.length) {
+    var l = lines[i];
+    if (/^```/.test(l)) {
+      var code = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]);
+      i++; out.push('<pre><code>' + esc(code.join('\n')) + '</code></pre>'); continue;
+    }
+    var h = l.match(/^(#{1,6})\s+(.*)$/);
+    if (h) { var n = Math.min(h[1].length, 3); out.push('<h' + n + '>' + inline(h[2]) + '</h' + n + '>'); i++; continue; }
+    if (/^\s*[-*]\s+/.test(l) || /^\s*\d+\.\s+/.test(l)) {
+      var ordered = /^\s*\d+\./.test(l); var items = [];
+      while (i < lines.length && (/^\s*[-*]\s+/.test(lines[i]) || /^\s*\d+\.\s+/.test(lines[i]))) items.push('<li>' + inline(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, '').replace(/^\[( |x)\]\s*/i, function (m, c) { return c === ' ' ? '☐ ' : '☑ '; })) + '</li>');
+      out.push((ordered ? '<ol>' : '<ul>') + items.join('') + (ordered ? '</ol>' : '</ul>')); continue;
+    }
+    if (/^>\s?/.test(l)) {
+      var q = []; while (i < lines.length && /^>\s?/.test(lines[i])) q.push(inline(lines[i++].replace(/^>\s?/, '')));
+      out.push('<blockquote>' + q.join('<br>') + '</blockquote>'); continue;
+    }
+    if (/^\|.*\|\s*$/.test(l)) {
+      var rows = []; while (i < lines.length && /^\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+      out.push('<table>' + rows.filter(function (r) { return !/^\|[\s:|-]+\|\s*$/.test(r); }).map(function (r, k) {
+        var tag = k === 0 ? 'th' : 'td';
+        return '<tr>' + r.trim().slice(1, -1).split('|').map(function (c) { return '<' + tag + '>' + inline(c.trim()) + '</' + tag + '>'; }).join('') + '</tr>';
+      }).join('') + '</table>'); continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    var para = [];
+    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|>|\s*[-*]\s|\s*\d+\.\s|\|)/.test(lines[i])) para.push(inline(lines[i++]));
+    if (!para.length) para.push(inline(lines[i++]));
+    out.push('<p>' + para.join('<br>') + '</p>');
+  }
+  return out.join('\n');
+}
+
+// Order files for the drawer: the job's story first, then each round, then the end.
+function sortFiles(files) {
+  var rank = function (f) {
+    var m = f.match(/^round-(\d+)\//);
+    if (m) return 100 + (+m[1]) * 10 + (/review-security/.test(f) ? 1 : /review-code/.test(f) ? 2 : /review-ux/.test(f) ? 3 : /review-ui/.test(f) ? 4 : 5);
+    var base = ['feature.md', 'spec.md', 'build.md'].indexOf(f);
+    if (base >= 0) return base;
+    if (/^rework-(\d+)\.md$/.test(f)) return 50 + +f.match(/\d+/)[0];
+    return f === 'decision.md' ? 900 : f === 'failure.md' ? 901 : 950;
+  };
+  return files.slice().sort(function (a, b) { return rank(a) - rank(b) || (a < b ? -1 : 1); });
+}
+
+// ---------- browser glue ----------
+
+function boot() {
+  var $ = function (id) { return document.getElementById(id); };
+  var last = {}; var current = { status: null, inbox: [], board: null };
+
+  function getJson(url) { return fetch(url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); }); }
+  function post(url, body) {
+    return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); return j; }); });
+  }
+  function paint(id, html) { if (last[id] !== html) { $(id).innerHTML = html; last[id] = html; } }
+
+  function refresh() {
+    Promise.all([getJson('/board.json'), getJson('/status'), getJson('/backlog'), getJson('/inbox')]).then(function (r) {
+      var board = r[0], status = r[1], backlog = r[2], files = r[3];
+      var inbox = mergeInbox(files, board.inbox);
+      current = { status: status, inbox: inbox, board: board };
+      $('name').textContent = status.name || 'factory';
+      $('mode').textContent = status.mode; $('mode').className = 'mode ' + status.mode;
+      $('live').className = 'live'; $('live').textContent = 'live';
+      paint('banner', renderBanner(bannerFor(status, inbox)));
+      paint('inbox', renderInbox(inbox));
+      paint('grid', renderBoard(mergeJobs(board, backlog)));
+    }).catch(function () { $('live').className = 'live down'; $('live').textContent = 'server unreachable'; });
+  }
+
+  function addIdea(idea, kind) {
+    $('formmsg').textContent = 'Sending…';
+    return post('/inbox', { idea: idea, kind: kind }).then(function (item) {
+      $('formmsg').textContent = 'Saved as ' + item.id + '. The orchestrator will open a grill for it.';
+      refresh();
+    }).catch(function (e) { $('formmsg').textContent = 'Not saved: ' + e.message; });
+  }
+
+  $('add').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('idea').value.trim(); if (!v) return $('idea').focus();
+    addIdea(v).then(function () { $('idea').value = ''; });
+  });
+
+  $('banner').addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-action]'); if (!btn) return;
+    var a = btn.dataset.action;
+    if (a === 'focus') return $('idea').focus();
+    btn.disabled = true;
+    if (a === 'direction') addIdea(btn.dataset.idea, 'direction');
+    if (a === 'command') post('/command', { command: btn.dataset.command }).then(function () {
+      $('formmsg').textContent = 'Sent “' + btn.dataset.command + '” to the orchestrator.';
+    }).catch(function (err) { $('formmsg').textContent = 'Not sent: ' + err.message; btn.disabled = false; });
+  });
+
+  // drawer
+  function open() { $('drawer').classList.add('open'); $('scrim').classList.add('open'); }
+  function close() { $('drawer').classList.remove('open'); $('scrim').classList.remove('open'); }
+  $('close').onclick = close; $('scrim').onclick = close;
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+
+  function show(url, name) {
+    Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) { t.classList.toggle('on', t.dataset.url === url); });
+    if (/\.(png|jpe?g)$/i.test(name)) { $('doc').innerHTML = '<p><img alt="' + esc(name) + '" src="' + esc(url) + '"></p>'; return; }
+    fetch(url, { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : 'Not found.'; }).then(function (t) { $('doc').innerHTML = md(t); $('doc').scrollTop = 0; });
+  }
+  function tabs(list) {
+    $('tabs').innerHTML = list.map(function (f) { return '<button class="tab" data-url="' + esc(f.url) + '" data-name="' + esc(f.name) + '">' + esc(f.name) + '</button>'; }).join('');
+  }
+  $('tabs').addEventListener('click', function (e) { var t = e.target.closest('.tab'); if (t) show(t.dataset.url, t.dataset.name); });
+
+  $('grid').addEventListener('click', function (e) {
+    var spec = e.target.closest('a[data-spec]');
+    if (spec) {
+      e.preventDefault();
+      $('dhead').innerHTML = '<div class="num">spec</div><h2>' + esc(spec.dataset.spec) + '</h2>';
+      var list = [{ name: spec.dataset.spec, url: '/specs/' + encodeURIComponent(spec.dataset.spec) }, { name: 'project.md', url: '/project.md' }];
+      tabs(list); open(); show(list[0].url, list[0].name); return;
+    }
+    var card = e.target.closest('.card'); if (!card) return;
+    var id = card.dataset.job;
+    var job = ((current.board && current.board.jobs) || []).filter(function (j) { return j.id === id; })[0] || { id: id };
+    var pr = job.prUrl && safeUrl(job.prUrl) ? ' · <a target="_blank" rel="noopener" href="' + esc(job.prUrl) + '">PR #' + esc(job.pr) + ' ↗</a>' : '';
+    $('dhead').innerHTML = '<div class="num">' + esc(id) + ' · ' + esc(job.stage || 'queued') + pr + '</div><h2>' + esc(title(id)) + '</h2>' +
+      (job.reason ? '<div class="alert" style="color:var(--signal);font-weight:600;margin-bottom:8px">' + esc(job.reason) + '</div>' : '');
+    open();
+    getJson('/jobs/' + encodeURIComponent(id)).then(function (files) {
+      var list = sortFiles(files).map(function (f) { return { name: f, url: '/jobs/' + encodeURIComponent(id) + '/' + f.split('/').map(encodeURIComponent).join('/') }; });
+      tabs(list);
+      if (!list.length) { $('doc').innerHTML = '<p class="empty-note">No files yet.</p>'; return; }
+      var pick = list.filter(function (f) { return f.name === 'failure.md' || f.name === 'decision.md'; })[0] || list[0];
+      show(pick.url, pick.name);
+    }).catch(function () { tabs([]); $('doc').innerHTML = '<p class="empty-note">No job folder yet. It appears when the job starts.</p>'; });
+  });
+
+  refresh();
+  setInterval(refresh, 2000);
+}
+
+if (typeof document !== 'undefined') boot();
+</script>
+</body>
+</html>
