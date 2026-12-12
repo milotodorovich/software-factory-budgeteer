@@ -3,8 +3,12 @@
                     :test :test
                     :prod :prod}
 
- ;; The app binds to localhost only. Never change :host.
- :http {:host "127.0.0.1"
+ ;; The app binds to localhost only. :host comes from BIND_HOST and must be
+ ;; "127.0.0.1" (the default) or "0.0.0.0"; load-config rejects anything else.
+ ;; Only the container image sets BIND_HOST=0.0.0.0, because inside a container
+ ;; 127.0.0.1 is unreachable from the host; compose then publishes the port on the
+ ;; host's 127.0.0.1 only. Never set BIND_HOST outside the container.
+ :http {:host #or [#env BIND_HOST "127.0.0.1"]
         :port #long #or [#env PORT 3000]}
 
  ;; Relative paths resolve against the process's working directory, which is api/

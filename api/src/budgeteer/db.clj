@@ -1,10 +1,13 @@
 (ns budgeteer.db
-  "Database component: a next.jdbc datasource over SQLite, migrated with Ragtime on start.
+  "Database component: a next.jdbc datasource over SQLite. On start it backs up an
+  existing database file (budgeteer.backup), then migrates with Ragtime.
   All queries are HugSQL functions generated from resources/sql/*.sql."
-  (:require [clojure.java.io :as io]
+  (:require [budgeteer.backup :as backup]
+            [clojure.java.io :as io]
             [com.stuartsierra.component :as component]
             [hugsql.adapter.next-jdbc :as next-adapter]
             [hugsql.core :as hugsql]
+            [java-time.api :as jt]
             [next.jdbc :as jdbc]
             [ragtime.core :as ragtime]
             [ragtime.next-jdbc :as ragtime-jdbc]))
@@ -23,13 +26,18 @@
   (when-let [parent (.getParentFile (.getAbsoluteFile (io/file path)))]
     (.mkdirs parent)))
 
-(defrecord Database [path datasource]
+(defrecord Database [path datasource clock]
+  ;; clock (optional): a zero-arg fn returning a local date-time, used to name the
+  ;; backup. Defaults to (jt/local-date-time), the JVM's default zone.
   component/Lifecycle
   (start [this]
     (if datasource
       this
       (do
         (ensure-parent-dir! path)
+        ;; Back up an existing file before anything opens it or migrates it.
+        ;; If the backup throws, start fails and migrations never run.
+        (backup/backup! path (if clock (clock) (jt/local-date-time)))
         (let [ds (jdbc/get-datasource {:dbtype "sqlite" :dbname path})]
           (migrate! ds)
           (assoc this :datasource ds)))))
@@ -38,5 +46,5 @@
     ;; nothing pooled to close; dropping the reference releases it.
     (assoc this :datasource nil)))
 
-(defn new-database [{:keys [path]}]
-  (map->Database {:path path}))
+(defn new-database [{:keys [path clock]}]
+  (map->Database {:path path :clock clock}))

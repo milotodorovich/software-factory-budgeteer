@@ -30,9 +30,27 @@
               #(config/load-config :prod))]
     (is (= 4123 (get-in cfg [:http :port])))
     (is (int? (get-in cfg [:http :port])))
-    (is (= "/tmp/x/budgeteer.db" (get-in cfg [:db :path])))
-    (testing "the host is always 127.0.0.1"
-      (is (= "127.0.0.1" (get-in cfg [:http :host]))))))
+    (is (= "/tmp/x/budgeteer.db" (get-in cfg [:db :path])))))
+
+(deftest bind-host
+  (testing "BIND_HOST unset: 127.0.0.1 for every profile"
+    (doseq [profile [:dev :test :prod]]
+      (is (= "127.0.0.1" (get-in (with-env {"PORT" "4123"} #(config/load-config profile)) [:http :host]))
+          (str profile))))
+  (testing "BIND_HOST=0.0.0.0 (the container image): 0.0.0.0"
+    (doseq [profile [:dev :test :prod]]
+      (is (= "0.0.0.0" (get-in (with-env {"BIND_HOST" "0.0.0.0"} #(config/load-config profile)) [:http :host]))
+          (str profile))))
+  (testing "BIND_HOST=127.0.0.1 is accepted"
+    (is (= "127.0.0.1" (get-in (with-env {"BIND_HOST" "127.0.0.1"} #(config/load-config :prod)) [:http :host]))))
+  (testing "any other value makes load-config throw"
+    (doseq [bad ["192.168.1.5" "localhost" "::" "" " 0.0.0.0"]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"BIND_HOST"
+                            (with-env {"BIND_HOST" bad} #(config/load-config :prod)))
+          (pr-str bad))))
+  (testing "an override with a bad host also throws"
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (with-env {} #(config/load-config :test {:http {:host "10.0.0.1"}}))))))
 
 (deftest overrides-merge-deeply
   (let [cfg (with-env {} #(config/load-config :test {:http {:port 0}}))]
