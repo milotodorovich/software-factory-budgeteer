@@ -9,13 +9,15 @@ import { cn } from '@/lib/utils'
 export function TotalsBlock({ totals, label }: { totals: Totals; label: string }) {
   const negative = totals.leftoverCents < 0
   return (
-    <div aria-label={label} role="group" className="flex flex-wrap items-end justify-between gap-4">
+    // Mobile: the leftover sits left-aligned under the three totals. From sm:
+    // one row with the leftover on the right.
+    <div aria-label={label} role="group" className="grid gap-3 sm:flex sm:items-end sm:justify-between sm:gap-4">
       <dl className="grid grid-cols-3 gap-x-6 gap-y-1 text-sm">
         <Figure term="Bills total" cents={totals.billsCents} />
         <Figure term="Counted total" cents={totals.countedCents} />
         <Figure term="Income total" cents={totals.incomeCents} />
       </dl>
-      <dl className="text-right">
+      <dl className="text-left sm:text-right">
         <dt className="text-sm font-medium text-muted-foreground">Leftover</dt>
         <dd
           data-testid={`${label} leftover`}

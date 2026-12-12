@@ -16,6 +16,9 @@ export const HALVES: { half: Half; title: string; paidFrom: string }[] = [
 function LineRow({ line }: { line: Line }) {
   const notCounted = !line.countsTowardLeftover
   return (
+    // Mobile: two rows on a fixed 3-column grid (day | name | amount, then
+    // Pay/– under the name and the badge right-aligned under the amount).
+    // From sm: one row of five fixed columns.
     <li
       data-not-counted={notCounted || undefined}
       className={cn(
@@ -23,8 +26,8 @@ function LineRow({ line }: { line: Line }) {
         notCounted && 'text-muted-foreground',
       )}
     >
-      <span className="text-sm tabular-nums">{ordinal(line.dueDay)}</span>
-      <span className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="col-start-1 row-start-1 text-sm tabular-nums">{ordinal(line.dueDay)}</span>
+      <span className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-2">
         <span className={cn('font-medium', notCounted && 'font-normal')}>{line.name}</span>
         {notCounted && (
           <Badge variant="outline" className="text-muted-foreground">
@@ -32,8 +35,10 @@ function LineRow({ line }: { line: Line }) {
           </Badge>
         )}
       </span>
-      <span className="text-right font-medium tabular-nums">{formatCents(line.amountCents)}</span>
-      <span className="text-sm">
+      <span className="col-start-3 row-start-1 text-right font-medium tabular-nums">
+        {formatCents(line.amountCents)}
+      </span>
+      <span className="col-start-2 row-start-2 text-sm sm:col-start-4 sm:row-start-1">
         {line.payLink ? (
           <a
             href={line.payLink}
@@ -48,7 +53,7 @@ function LineRow({ line }: { line: Line }) {
           <span aria-label="No pay link">–</span>
         )}
       </span>
-      <span className="justify-self-end">
+      <span data-slot="status" className="col-start-3 row-start-2 justify-self-end sm:col-start-5 sm:row-start-1">
         <StatusBadge status={line.status} />
       </span>
     </li>

@@ -49,6 +49,9 @@ function IncomeForm({
   return (
     <form
       onSubmit={submit}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onDone()
+      }}
       aria-label={entry ? `Edit income ${entryName(entry)}` : 'New income'}
       className="flex flex-wrap items-start gap-3 px-4 py-3"
     >

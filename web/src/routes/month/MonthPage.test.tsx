@@ -291,6 +291,29 @@ describe('MonthPage', () => {
     expect(api.mutations).toEqual([])
   })
 
+  it('Escape closes the inline form without saving', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { income: [pay30] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    const first = await findSection('First half')
+    await user.click(first.getByRole('button', { name: 'Add income to the first half' }))
+    await user.type(first.getByLabelText('Amount'), '12')
+    await user.keyboard('{Escape}')
+    expect(first.queryByRole('form')).not.toBeInTheDocument()
+    expect(api.mutations).toEqual([])
+  })
+
+  it('places every line cell in a fixed grid slot so badges line up on mobile', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [rent, savings] } })
+    renderRoute('/')
+    const first = await findSection('First half')
+    for (const name of ['Rent', 'Savings']) {
+      const row = first.getByText(name).closest('li')!
+      const badgeSlot = row.querySelector('[data-slot="status"]')!
+      expect(badgeSlot).toHaveClass('col-start-3', 'row-start-2', 'justify-self-end', 'sm:col-start-5', 'sm:row-start-1')
+    }
+  })
+
   it('shows a save error inline', async () => {
     const api = installFakeMonthsApi({ '2026-12': { income: [pay30] } })
     const user = userEvent.setup()
