@@ -18,11 +18,10 @@ function errorMessage(body: unknown): string | undefined {
   return undefined
 }
 
-/** GET `/api${path}` and parse the JSON body. Non-2xx responses throw ApiError. */
-export async function apiGet<T>(path: string): Promise<T> {
+async function request<T>(path: string, init: RequestInit): Promise<T> {
   let res: Response
   try {
-    res = await fetch(`/api${path}`, { headers: { Accept: 'application/json' } })
+    res = await fetch(`/api${path}`, init)
   } catch (cause) {
     throw new ApiError('Cannot reach the API', null, cause)
   }
@@ -41,4 +40,23 @@ export async function apiGet<T>(path: string): Promise<T> {
     throw new ApiError('The API returned an unreadable response', res.status)
   }
   return body as T
+}
+
+/** GET `/api${path}` and parse the JSON body. Non-2xx responses throw ApiError. */
+export function apiGet<T>(path: string): Promise<T> {
+  return request<T>(path, { headers: { Accept: 'application/json' } })
+}
+
+/**
+ * Sends `method` to `/api${path}`, with `body` as JSON when given, and parses the
+ * JSON response. Non-2xx responses throw ApiError carrying the API's `error`.
+ */
+export function apiSend<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  const init: RequestInit = { method, headers }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
+  return request<T>(path, init)
 }
