@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Runs the API tests (Kaocha) and then the web tests (Vitest).
+# Always runs both; exits non-zero if either fails.
+set -u
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+echo "==> API: clojure -M:test"
+(cd "$root/api" && clojure -M:test)
+api_status=$?
+
+echo
+echo "==> Web: npx vitest run"
+(
+  cd "$root/web" || exit 1
+  if [ ! -d node_modules ]; then
+    npm ci || exit 1
+  fi
+  npx vitest run
+)
+web_status=$?
+
+echo
+if [ "$api_status" -eq 0 ] && [ "$web_status" -eq 0 ]; then
+  echo "bin/test: API and web tests passed."
+  exit 0
+fi
+[ "$api_status" -ne 0 ] && echo "bin/test: API tests FAILED (exit $api_status)."
+[ "$web_status" -ne 0 ] && echo "bin/test: web tests FAILED (exit $web_status)."
+exit 1

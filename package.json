@@ -1,0 +1,9 @@
+{
+  "name": "budgeteer",
+  "private": true,
+  "description": "Budgeteer: one process serving the web app and /api on $PORT.",
+  "scripts": {
+    "start": "([ -d web/node_modules ] || npm --prefix web ci) && npm --prefix web run build && cd api && clojure -M:run",
+    "test": "bin/test"
+  }
+}
