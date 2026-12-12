@@ -50,6 +50,11 @@ Production runs use `bin/prod` (Podman, `<repo>/data` mounted, database
 - Handlers are thin: parse → call a pure domain function → persist via HugSQL functions.
   Keep budget rules (copying bills into a month, totals, leftover, loan balances) in pure
   functions in `budgeteer.domain.*` namespaces with unit tests that need no database.
+- Prefer idiomatic Clojure libraries over raw Java interop (e.g. `clojure.java.io` or
+  babashka/fs for files and IO, a Clojure time library such as tick or clojure.java-time
+  for dates and times). Use Java interop only when no reasonable Clojure wrapper exists,
+  and say why in a comment. When adding a library, name it and the alternatives
+  considered in build.md: the owner uses this project to practise choosing libraries.
 - Database access only through HugSQL query functions; never build SQL strings. One
   migration per change, up and down, additive where possible.
 - System tests start the Component system with the `:test` profile and a temp-file SQLite.
