@@ -45,13 +45,13 @@ machine; the app binds to localhost.
 See factory/project.md (Stack, Commands, Conventions). In short: `api/` Clojure JSON API
 (reitit, malli, muuntaja, Jetty, Component, Aero, next.jdbc, sqlite-jdbc, HugSQL, Ragtime,
 Kaocha) serving the built `web/` (React, Vite, TypeScript, Tailwind, shadcn/ui, TanStack
-Query, React Router, Vitest) on one port. Production runs in Docker via `bin/prod`, with the
+Query, React Router, Vitest) on one port. Production runs in a Podman container via `bin/prod`, with the
 database in `<repo>/data`, backed up with a `YYYYMMDD-HHmmSS` timestamp on every start.
 
 ## Feature map (first backlog, in order)
 1. **Scaffold**: api and web skeletons, the Component system, config, migrations wiring,
    a health endpoint, a home page showing API health, `bin/test`, root `npm start`.
-2. **Docker and production run**: Dockerfile, compose file, `bin/prod`, `data/` mount,
+2. **Containers and production run** (Podman): Containerfile, compose file, `bin/prod`, `data/` mount,
    backup on start.
 3. **Bills**: manage recurring bills (monthly and annual kinds; installment fields come in 8).
 4. **Budget month**: create a month from the bills, two halves, income entries, totals and
@@ -71,6 +71,6 @@ spreadsheet.
   escalate to the owner.
 - The production database holds real history: destructive migrations escalate; backup on
   start is the safety net.
-- Reviewers run the native app, not the image; the Docker feature must build and exercise
-  the image itself. Docker is not installed on the owner's machine yet.
+- Reviewers run the native app, not the image; the container feature must build and exercise
+  the image itself with Podman (installed, machine running, podman-compose available).
 - Never commit personal financial data (`data/`, `api/data/` gitignored).

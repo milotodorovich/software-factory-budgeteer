@@ -19,7 +19,8 @@
       "Bash(java *)",
       "Bash(bin/test*)",
       "Bash(./bin/test*)",
-      "Bash(docker *)"
+      "Bash(podman *)",
+      "Bash(podman-compose *)"
     ]
   }
 }

@@ -25,8 +25,9 @@ Half, Budget month, Leftover, Bill status, Pay run) in code, UI copy, and tests.
   Library.
 - One process: the API serves the built web app (from `api/resources/public`) and `/api/*`
   on one port. In development, Vite's dev server proxies `/api` to a REPL-started API.
-- Docker: multi-stage Dockerfile (web build → uberjar → JRE runtime) for production runs
-  only; the factory's test and run commands are native.
+- Containers: Podman (Docker-compatible CLI; `podman build`, `podman compose` via
+  podman-compose), never `docker`. A multi-stage `Containerfile` (web build → uberjar → JRE
+  runtime) for production runs only; the factory's test and run commands are native.
 
 ## Commands
 test: bin/test
@@ -37,7 +38,7 @@ url: http://localhost:$PORT/
 fails if either fails. `npm start` (root package.json) builds `web/` into
 `api/resources/public`, then runs `cd api && clojure -M:run`, which reads `PORT`, opens the
 database at `$BUDGETEER_DB` (default `api/data/budgeteer.db`), and runs migrations on start.
-Production runs use `bin/prod` (Docker, `<repo>/data` mounted, database
+Production runs use `bin/prod` (Podman, `<repo>/data` mounted, database
 `data/budgeteer.db`, backed up to `data/backups/budgeteer-YYYYMMDD-HHmmSS.db` on every start).
 
 ## Conventions
