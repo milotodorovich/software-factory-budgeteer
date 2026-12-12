@@ -35,16 +35,21 @@
     (is (= "127.0.0.1" (get-in sys [:web-server :bound-host])))
     (is (pos? (get-in sys [:web-server :bound-port])))))
 
+(def expected-migrations
+  "One per *.up.sql under resources/migrations/ (001-meta, 002-bills)."
+  2)
+
 (deftest migrations-apply-once
   (let [path (ts/temp-db-path)]
     (with-system [sys path]
       (let [ds (get-in sys [:database :datasource])]
         (is (= 1 (:n (db/table-exists ds {:name "meta"}))) "meta table created")
-        (is (= 1 (:n (db/migration-count ds))))))
+        (is (= 1 (:n (db/table-exists ds {:name "bills"}))) "bills table created")
+        (is (= expected-migrations (:n (db/migration-count ds))))))
     (testing "starting again on the same file succeeds and does not re-apply"
       (with-system [sys path]
         (let [ds (get-in sys [:database :datasource])]
-          (is (= 1 (:n (db/migration-count ds))))
+          (is (= expected-migrations (:n (db/migration-count ds))))
           (is (= 200 (:status (http-get sys "/api/health")))))))))
 
 (deftest restart-after-stop
@@ -114,7 +119,7 @@
         before (hand-made-sqlite! path)]
     (with-system [sys path]
       (let [ds (get-in sys [:database :datasource])]
-        (is (= 1 (:n (db/migration-count ds))) "migrations ran after the backup")))
+        (is (= expected-migrations (:n (db/migration-count ds))) "migrations ran after the backup")))
     (let [files (backup-files path)]
       (is (= 1 (count files)))
       (is (= before (file-bytes (first files))) "backup has the bytes from before the start")
