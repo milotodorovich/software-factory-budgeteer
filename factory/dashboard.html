@@ -92,7 +92,7 @@
   .card.needs-human { border: 1.5px solid var(--signal); border-left-width: 4px; box-shadow: 0 0 0 3px var(--signal-wash); }
   .card.needs-human .reason { color: var(--signal); font-size: 12px; font-weight: 600; }
   .card .pr { font-family: var(--mono); font-size: 12px; }
-  .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--changes); animation: pulse 1.2s ease-in-out infinite; }
+  .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--changes); }
 
   .rounds { display: flex; flex-direction: column; gap: 3px; margin-top: 6px; }
   .round { display: flex; gap: 4px; align-items: center; font-family: var(--mono); font-size: 10.5px; }
@@ -127,7 +127,6 @@
   .verdict-PASS { color: var(--pass); font-weight: 700; } .verdict-CHANGES { color: var(--changes); font-weight: 700; }
 
   @keyframes in { from { opacity: 0; transform: translateY(4px); } }
-  @keyframes pulse { 50% { opacity: .25; } }
   @media (max-width: 860px) { .intake, .banner { grid-template-columns: 1fr; } }
   @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
