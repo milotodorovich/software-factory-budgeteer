@@ -51,7 +51,7 @@ database in `<repo>/data`, backed up with a `YYYYMMDD-HHmmSS` timestamp on every
 ## Feature map (first backlog, in order)
 1. **Scaffold**: api and web skeletons, the Component system, config, migrations wiring,
    a health endpoint, a home page showing API health, `bin/test`, root `npm start`.
-2. **Containers and production run** (Podman): Containerfile, compose file, `bin/prod`, `data/` mount,
+2. **Containers and production run** (Podman): Dockerfile, compose file, `bin/prod`, `data/` mount,
    backup on start.
 3. **Bills**: manage recurring bills (monthly and annual kinds; installment fields come in 8).
 4. **Budget month**: create a month from the bills, two halves, income entries, totals and

@@ -26,7 +26,8 @@ Half, Budget month, Leftover, Bill status, Pay run) in code, UI copy, and tests.
 - One process: the API serves the built web app (from `api/resources/public`) and `/api/*`
   on one port. In development, Vite's dev server proxies `/api` to a REPL-started API.
 - Containers: Podman (Docker-compatible CLI; `podman build`, `podman compose` via
-  podman-compose), never `docker`. A multi-stage `Containerfile` (web build → uberjar → JRE
+  podman-compose), never `docker`. A multi-stage `Dockerfile` and a `.dockerignore`, kept portable to
+  Docker (web build → uberjar → JRE
   runtime) for production runs only; the factory's test and run commands are native.
 
 ## Commands
