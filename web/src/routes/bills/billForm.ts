@@ -57,7 +57,7 @@ export function defaultHalf(dueDay: number): Half {
 const MAX_DAY_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 export function isHttpUrl(text: string): boolean {
-  if (/\s/.test(text)) return false
+  if (/[\s\x00-\x1f\x7f]/.test(text)) return false
   try {
     const url = new URL(text)
     return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== ''

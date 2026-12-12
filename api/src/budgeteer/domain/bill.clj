@@ -66,12 +66,13 @@
   (<= 1 day (nth max-day-in-month (dec month))))
 
 (defn http-url?
-  "True for an absolute http:// or https:// URL with a host and no whitespace.
-  Uses lambdaisland/uri (a pure-Clojure RFC 3986 parser) for the parse."
+  "True for an absolute http:// or https:// URL with a host and no whitespace or
+  control characters. Uses lambdaisland/uri (a pure-Clojure RFC 3986 parser);
+  input the parser cannot handle counts as not a URL."
   [s]
   (and (string? s)
-       (not (re-find #"\s" s))
-       (let [{:keys [scheme host]} (uri/uri s)]
+       (not (re-find #"[\s\p{Cntrl}]" s))
+       (let [{:keys [scheme host]} (try (uri/uri s) (catch Exception _ nil))]
          (and (contains? #{"http" "https"} (some-> scheme str/lower-case))
               (not (str/blank? host))))))
 

@@ -67,7 +67,10 @@ function Field({
   children: ReactNode
 }) {
   return (
-    <div className="grid gap-1.5">
+    // min-w-0 lets a grid cell shrink below its content (a long select value
+    // would otherwise push past the dialog); content-start keeps the label at
+    // the top when the neighbouring field grows an error line.
+    <div className="grid min-w-0 content-start gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       {children}
       {hint && !error && (
@@ -147,7 +150,7 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
         />
       </Field>
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-2 items-start gap-4">
         <Field id={id('kind')} label="Kind">
           <Select value={values.kind} onValueChange={(v) => set('kind', v as BillKind)}>
             <SelectTrigger id={id('kind')} className="w-full">
@@ -178,7 +181,7 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-4">
+      <div className="grid grid-cols-2 items-start gap-4">
         <Field id={id('dueDay')} label="Due day" error={errors.dueDay}>
           <Input
             id={id('dueDay')}
@@ -203,8 +206,8 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="first">First (paycheck on the 30th)</SelectItem>
-              <SelectItem value="second">Second (paycheck on the 15th)</SelectItem>
+              <SelectItem value="first">First half</SelectItem>
+              <SelectItem value="second">Second half</SelectItem>
             </SelectContent>
           </Select>
         </Field>

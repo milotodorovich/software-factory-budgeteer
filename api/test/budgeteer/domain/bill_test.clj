@@ -2,7 +2,8 @@
   "Unit tests for budgeteer.domain.bill (pure, no database)."
   (:require [budgeteer.domain.bill :as bill]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [lambdaisland.uri]))
 
 (def monthly
   {:name "Rent" :amountCents 150000 :kind "monthly" :dueDay 1 :dueMonth nil
@@ -87,9 +88,14 @@
       (is (nil? (bill/validate (assoc monthly :payLink ok))) ok)))
   (testing "rejected, naming payLink"
     (doseq [bad ["ftp://x" "javascript:alert(1)" "example.com" "http://" "https:///path"
-                 "http://exa mple.com" "mailto:me@example.com" "//example.com"]]
+                 "http://exa mple.com" "mailto:me@example.com" "//example.com"
+                 "http://a.b\u0000" "\u0001https://a.b" "https://a.b/\u007f"]]
       (is (not (bill/http-url? bad)) bad)
       (is (= "payLink" (error-field (assoc monthly :payLink bad))) bad))))
+
+(deftest http-url-never-throws
+  (with-redefs [lambdaisland.uri/uri (fn [_] (throw (ex-info "parser bug" {})))]
+    (is (false? (bill/http-url? "https://example.com")))))
 
 (deftest sort-order
   (let [bills [{:id 1 :half "second" :dueDay 15 :name "b"}

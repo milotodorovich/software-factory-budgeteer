@@ -229,7 +229,7 @@ describe('BillDialog', () => {
     await user.type(dueDay, '1')
     expect(half()).toHaveTextContent('First')
 
-    await choose(user, dialog, 'Half', 'Second (paycheck on the 15th)')
+    await choose(user, dialog, 'Half', 'Second half')
     await user.clear(dueDay)
     await user.type(dueDay, '3')
     expect(half()).toHaveTextContent('Second')
