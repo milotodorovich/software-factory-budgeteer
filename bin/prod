@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Production run with Podman: builds the image, replaces any running Budgeteer
+# container, and starts a fresh one with `podman compose up -d`.
+# The database lives in <repo>/data/budgeteer.db; every start backs it up to
+# <repo>/data/backups/. Stop it with `podman compose down` from the repo root.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+if ! command -v podman >/dev/null 2>&1; then
+  echo "bin/prod: podman is not on PATH. Install Podman and podman-compose, then run 'podman machine start'." >&2
+  exit 1
+fi
+
+port="${PORT:-3000}"
+export PORT="$port"
+
+# Backup file names use local time: pass the host's time zone into the container.
+if [ -z "${TZ:-}" ]; then
+  if zone="$(readlink /etc/localtime 2>/dev/null)" && [[ "$zone" == *zoneinfo/* ]]; then
+    export TZ="${zone##*zoneinfo/}"
+  fi
+fi
+
+mkdir -p "$root/data"
+
+echo "==> podman build -t budgeteer ."
+podman build -t budgeteer .
+
+echo "==> stopping any previous Budgeteer container"
+podman compose down
+
+echo "==> podman compose up -d"
+podman compose up -d
+
+url="http://localhost:${port}/"
+echo "==> waiting for http://127.0.0.1:${port}/api/health"
+for _ in $(seq 1 60); do
+  if curl -fsS "http://127.0.0.1:${port}/api/health" >/dev/null 2>&1; then
+    echo "Budgeteer: ${url}"
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "bin/prod: Budgeteer did not answer /api/health within 60s. See 'podman compose logs'." >&2
+echo "Budgeteer: ${url}"
+exit 1

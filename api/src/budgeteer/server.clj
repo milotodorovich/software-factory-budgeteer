@@ -1,5 +1,6 @@
 (ns budgeteer.server
-  "WebServer component: Jetty, bound to 127.0.0.1 only."
+  "WebServer component: Jetty, bound to :http :host, which is 127.0.0.1 unless
+  BIND_HOST=0.0.0.0 (set only inside the container image; see config.edn)."
   (:require [com.stuartsierra.component :as component]
             [ring.adapter.jetty :as jetty])
   (:import (org.eclipse.jetty.server Server ServerConnector)))

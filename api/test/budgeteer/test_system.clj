@@ -3,12 +3,19 @@
   (:require [budgeteer.config :as config]
             [budgeteer.system :as system]
             [com.stuartsierra.component :as component]
+            [hugsql.adapter.next-jdbc :as next-adapter]
+            [hugsql.core :as hugsql]
             [jsonista.core :as json])
   (:import (java.io File)
            (java.net URI)
            (java.net.http HttpClient HttpRequest HttpResponse$BodyHandlers)
            (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
+
+;; create-fixture-table!, insert-fixture-row!: build a hand-made SQLite file
+;; (test-resources/sql/test_fixture.sql).
+(hugsql/def-db-fns "sql/test_fixture.sql"
+  {:adapter (next-adapter/hugsql-adapter-next-jdbc)})
 
 (defn temp-db-path
   "A database path inside a fresh temp dir, in a sub-folder that does not exist yet."

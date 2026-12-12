@@ -1,0 +1,9 @@
+# Never send real data, dependencies or build output into the image build.
+data/
+api/data/
+**/node_modules
+**/.cpcache
+**/target
+.git
+web/dist
+api/resources/public

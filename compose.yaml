@@ -1,0 +1,17 @@
+# Production run: `podman compose up -d` (bin/prod builds the image first).
+name: budgeteer
+
+services:
+  budgeteer:
+    image: budgeteer
+    build: .
+    ports:
+      # Host side is 127.0.0.1 only: never publish on all interfaces.
+      - "127.0.0.1:${PORT:-3000}:3000"
+    volumes:
+      # <repo>/data on the host holds the real database and its backups.
+      - ./data:/data
+    environment:
+      BUDGETEER_DB: /data/budgeteer.db
+      # Backup names use local time; bin/prod passes the host's time zone.
+      TZ: ${TZ:-UTC}
