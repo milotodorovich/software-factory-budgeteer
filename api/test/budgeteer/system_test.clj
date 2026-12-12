@@ -36,8 +36,9 @@
     (is (pos? (get-in sys [:web-server :bound-port])))))
 
 (def expected-migrations
-  "One per *.up.sql under resources/migrations/ (001-meta, 002-bills)."
-  2)
+  "One per *.up.sql under resources/migrations/ (001-meta, 002-bills,
+  003-budget-months)."
+  3)
 
 (deftest migrations-apply-once
   (let [path (ts/temp-db-path)]

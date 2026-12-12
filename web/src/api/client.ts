@@ -26,6 +26,9 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
     throw new ApiError('Cannot reach the API', null, cause)
   }
 
+  // 204 No Content (e.g. a DELETE) has no body to parse.
+  if (res.status === 204) return undefined as T
+
   let body: unknown = null
   try {
     body = await res.json()
@@ -49,7 +52,8 @@ export function apiGet<T>(path: string): Promise<T> {
 
 /**
  * Sends `method` to `/api${path}`, with `body` as JSON when given, and parses the
- * JSON response. Non-2xx responses throw ApiError carrying the API's `error`.
+ * JSON response (undefined for a 204). Non-2xx responses throw ApiError carrying
+ * the API's `error`.
  */
 export function apiSend<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }

@@ -1,0 +1,124 @@
+import { vi } from 'vitest'
+import type { Half } from '@/api/bills'
+import type { BudgetMonth, HalfBody, IncomeEntry, Line, Totals } from '@/api/months'
+import type { RecordedRequest } from './fakeBillsApi'
+import { jsonResponse } from './render'
+
+/** A line with sensible defaults, for test data. */
+export function makeLine(overrides: Partial<Line> & { id: number }): Line {
+  return {
+    billId: overrides.id,
+    name: `Bill ${overrides.id}`,
+    amountCents: 1000,
+    dueDay: 1,
+    half: 'first',
+    payLink: null,
+    countsTowardLeftover: true,
+    status: 'due',
+    ...overrides,
+  }
+}
+
+type StoredMonth = { lines: Line[]; income: IncomeEntry[] }
+
+// Test-only stand-in for the API's totals, so responses look real.
+function totals(lines: Line[], income: IncomeEntry[]): Totals {
+  const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
+  const counted = sum(lines.filter((l) => l.countsTowardLeftover).map((l) => l.amountCents))
+  const incomeCents = sum(income.map((e) => e.amountCents))
+  return {
+    billsCents: sum(lines.map((l) => l.amountCents)),
+    countedCents: counted,
+    incomeCents,
+    leftoverCents: incomeCents - counted,
+  }
+}
+
+function body(month: string, stored: StoredMonth): BudgetMonth {
+  const half = (h: Half): HalfBody => {
+    const lines = stored.lines.filter((l) => l.half === h)
+    const income = stored.income.filter((e) => e.half === h).sort((a, b) => a.id - b.id)
+    return { lines, income, totals: totals(lines, income) }
+  }
+  const first = half('first')
+  const second = half('second')
+  const t = totals(stored.lines, stored.income)
+  return { month, halves: { first, second }, totals: t }
+}
+
+/**
+ * Replaces fetch with an in-memory /api/months: GET/POST months, GET one month
+ * (404 when absent), and income create/update/delete. A created month starts
+ * with `template` lines and no income. Every request is recorded.
+ * `nextError` makes the next non-GET fail with that response; `unreachable`
+ * makes every request reject like a network failure.
+ */
+export function installFakeMonthsApi(
+  initial: Record<string, { lines?: Line[]; income?: IncomeEntry[] }> = {},
+  template: Line[] = [],
+) {
+  const api = {
+    months: Object.fromEntries(
+      Object.entries(initial).map(([ym, m]) => [ym, { lines: [...(m.lines ?? [])], income: [...(m.income ?? [])] }]),
+    ) as Record<string, StoredMonth>,
+    requests: [] as RecordedRequest[],
+    nextError: null as null | { status: number; body: unknown },
+    unreachable: false,
+    nextId: 1000,
+    get mutations() {
+      return api.requests.filter((r) => r.method !== 'GET')
+    },
+  }
+
+  const fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? 'GET'
+    const reqBody = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    api.requests.push({ method, url, body: reqBody })
+
+    if (api.unreachable) throw new TypeError('Failed to fetch')
+    if (method !== 'GET' && api.nextError) {
+      const { status, body: errorBody } = api.nextError
+      api.nextError = null
+      return jsonResponse(status, errorBody)
+    }
+
+    const { pathname } = new URL(url, 'http://localhost')
+    if (pathname === '/api/months' && method === 'GET') {
+      return jsonResponse(200, { months: Object.keys(api.months).sort().reverse() })
+    }
+    if (pathname === '/api/months' && method === 'POST') {
+      const ym = reqBody.month as string
+      if (api.months[ym]) return jsonResponse(409, { error: `budget month ${ym} already exists` })
+      api.months[ym] = { lines: template.map((l) => ({ ...l })), income: [] }
+      return jsonResponse(201, body(ym, api.months[ym]))
+    }
+
+    const match = pathname.match(/^\/api\/months\/([^/]+)(?:\/income(?:\/(\d+))?)?$/)
+    if (!match) return jsonResponse(404, { error: 'not found' })
+    const [, ym, idText] = match
+    const stored = api.months[ym]
+    if (!stored) return jsonResponse(404, { error: 'budget month not found' })
+    const isIncome = pathname.includes('/income')
+
+    if (!isIncome && method === 'GET') return jsonResponse(200, body(ym, stored))
+    if (isIncome && !idText && method === 'POST') {
+      const entry: IncomeEntry = { id: api.nextId++, half: reqBody.half, amountCents: reqBody.amountCents, label: reqBody.label ?? null }
+      stored.income.push(entry)
+      return jsonResponse(201, entry)
+    }
+    const index = stored.income.findIndex((e) => e.id === Number(idText))
+    if (index < 0) return jsonResponse(404, { error: 'income entry not found' })
+    if (method === 'PUT') {
+      stored.income[index] = { ...stored.income[index], amountCents: reqBody.amountCents, label: reqBody.label ?? null }
+      return jsonResponse(200, stored.income[index])
+    }
+    if (method === 'DELETE') {
+      stored.income.splice(index, 1)
+      return new Response(null, { status: 204 })
+    }
+    return jsonResponse(405, { error: 'method not allowed' })
+  })
+
+  vi.stubGlobal('fetch', fetchMock)
+  return api
+}

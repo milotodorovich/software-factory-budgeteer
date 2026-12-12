@@ -59,7 +59,7 @@ function HealthStatus() {
   )
 }
 
-export function HomePage() {
+export function StatusPage() {
   return (
     <Card className="mx-auto max-w-md">
       <CardHeader>

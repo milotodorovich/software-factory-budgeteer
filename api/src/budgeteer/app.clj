@@ -3,6 +3,7 @@
   need a system (reset) in the REPL."
   (:require [budgeteer.routes.bills :as bills]
             [budgeteer.routes.health :as health]
+            [budgeteer.routes.months :as months]
             [clojure.string :as str]
             [com.stuartsierra.component :as component]
             [malli.error :as me]
@@ -127,7 +128,8 @@
    (ring/router
     [["/api" {:middleware [[wrap-datasource datasource]]}
       health/routes
-      bills/routes]]
+      bills/routes
+      months/routes]]
     {:data {:muuntaja m/instance
             :coercion coercion
             :middleware [parameters/parameters-middleware

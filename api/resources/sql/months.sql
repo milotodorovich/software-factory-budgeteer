@@ -1,0 +1,58 @@
+-- Queries for budget months, their lines and income entries (budgeteer.db.months).
+-- Booleans are stored as 0/1; budgeteer.domain.month maps rows to and from the
+-- API shape and owns every rule (copying, prefill, totals, order).
+
+-- :name list-months :? :*
+-- :doc Every stored budget month (id, month), newest first. YYYY-MM sorts as text.
+SELECT id, month FROM budget_months
+ORDER BY month DESC;
+
+-- :name get-month :? :1
+-- :doc One budget month by :month (YYYY-MM), or nil.
+SELECT id, month FROM budget_months WHERE month = :month;
+
+-- :name insert-month! :<! :1
+-- :doc Inserts budget month :month and returns the row. The UNIQUE constraint on
+-- month refuses a duplicate.
+INSERT INTO budget_months (month) VALUES (:month)
+RETURNING id, month;
+
+-- :name insert-line! :<! :1
+-- :doc Inserts one line into budget month :budget_month_id and returns the row.
+INSERT INTO budget_lines (budget_month_id, bill_id, name, amount_cents, due_day, half,
+                          pay_link, counts_toward_leftover, status)
+VALUES (:budget_month_id, :bill_id, :name, :amount_cents, :due_day, :half,
+        :pay_link, :counts_toward_leftover, :status)
+RETURNING *;
+
+-- :name lines-by-month :? :*
+-- :doc Every line of budget month :budget_month_id. Callers sort with
+-- budgeteer.domain.month/sort-lines (the order is a domain rule).
+SELECT * FROM budget_lines WHERE budget_month_id = :budget_month_id
+ORDER BY id;
+
+-- :name income-by-month :? :*
+-- :doc Every income entry of budget month :budget_month_id, by id.
+SELECT * FROM income_entries WHERE budget_month_id = :budget_month_id
+ORDER BY id;
+
+-- :name insert-income! :<! :1
+-- :doc Inserts an income entry into budget month :budget_month_id and returns it.
+INSERT INTO income_entries (budget_month_id, half, amount_cents, label)
+VALUES (:budget_month_id, :half, :amount_cents, :label)
+RETURNING *;
+
+-- :name update-income! :<! :1
+-- :doc Sets amount and label of entry :id in budget month :budget_month_id and
+-- returns it, or nil if that month has no such entry. The half never changes.
+UPDATE income_entries
+SET amount_cents = :amount_cents,
+    label = :label,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = :id AND budget_month_id = :budget_month_id
+RETURNING *;
+
+-- :name delete-income! :! :n
+-- :doc Deletes entry :id of budget month :budget_month_id; returns rows deleted (0 or 1).
+DELETE FROM income_entries
+WHERE id = :id AND budget_month_id = :budget_month_id;
