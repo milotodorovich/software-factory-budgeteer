@@ -6,3 +6,11 @@ factory/jobs/
 # Budgeteer data: never commit real financial data
 data/
 api/data/
+
+# Build output and dependencies
+api/resources/public/
+web/node_modules/
+web/dist/
+.cpcache/
+target/
+node_modules/

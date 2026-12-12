@@ -1,0 +1,15 @@
+;; Read with Aero: (budgeteer.config/load-config :dev|:test|:prod)
+{:profile #profile {:dev :dev
+                    :test :test
+                    :prod :prod}
+
+ ;; The app binds to localhost only. Never change :host.
+ :http {:host "127.0.0.1"
+        :port #long #or [#env PORT 3000]}
+
+ ;; Relative paths resolve against the process's working directory, which is api/
+ ;; for `cd api && clojure -M:run` and the REPL.
+ :db {:path #or [#env BUDGETEER_DB "data/budgeteer.db"]}
+
+ ;; Classpath folder the built web app is served from.
+ :web {:public-root "public"}}
