@@ -36,7 +36,9 @@ function totals(lines: Line[], income: IncomeEntry[]): Totals {
 
 function body(month: string, stored: StoredMonth): BudgetMonth {
   const half = (h: Half): HalfBody => {
-    const lines = stored.lines.filter((l) => l.half === h)
+    const lines = stored.lines
+      .filter((l) => l.half === h)
+      .sort((a, b) => a.dueDay - b.dueDay || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id - b.id)
     const income = stored.income.filter((e) => e.half === h).sort((a, b) => a.id - b.id)
     return { lines, income, totals: totals(lines, income) }
   }
@@ -48,8 +50,11 @@ function body(month: string, stored: StoredMonth): BudgetMonth {
 
 /**
  * Replaces fetch with an in-memory /api/months: GET/POST months, GET one month
- * (404 when absent), income create/update/delete, and PATCH of a line's status
- * and/or amount (404 for a line that is not in that month). A created month
+ * (404 when absent), income create/update/delete, PATCH of a line's status
+ * and/or amount (404 for a line that is not in that month), one-off lines
+ * (POST /lines; PUT and DELETE /lines/:id, 409 for a copied line) and moving a
+ * line (PUT /lines/:id/half). A one-off with no due day gets its half's first
+ * day, like the API. Lines are listed in each half by due day, then name. A created month
  * starts with `template` lines and no income. Every request is recorded.
  * `nextError` makes the next non-GET fail with that response; `unreachable`
  * makes every request reject like a network failure. `holdNext()` makes the
@@ -110,17 +115,60 @@ export function installFakeMonthsApi(
       return jsonResponse(201, body(ym, api.months[ym]))
     }
 
-    const lineMatch = pathname.match(/^\/api\/months\/([^/]+)\/lines\/(\d+)$/)
-    if (lineMatch && method === 'PATCH') {
+    const linesMatch = pathname.match(/^\/api\/months\/([^/]+)\/lines$/)
+    if (linesMatch && method === 'POST') {
+      const stored = api.months[linesMatch[1]]
+      if (!stored) return jsonResponse(404, { error: 'budget month not found' })
+      const line: Line = {
+        id: api.nextId++,
+        billId: null,
+        name: reqBody.name,
+        amountCents: reqBody.amountCents,
+        dueDay: reqBody.dueDay ?? (reqBody.half === 'first' ? 1 : 15),
+        half: reqBody.half,
+        payLink: reqBody.payLink ?? null,
+        countsTowardLeftover: reqBody.countsTowardLeftover ?? true,
+        status: 'due',
+      }
+      stored.lines.push(line)
+      return jsonResponse(201, line)
+    }
+
+    const lineMatch = pathname.match(/^\/api\/months\/([^/]+)\/lines\/(\d+)(\/half)?$/)
+    if (lineMatch) {
       const stored = api.months[lineMatch[1]]
       if (!stored) return jsonResponse(404, { error: 'budget month not found' })
       const index = stored.lines.findIndex((l) => l.id === Number(lineMatch[2]))
       if (index < 0) return jsonResponse(404, { error: 'budget line not found' })
       const line = { ...stored.lines[index] }
-      if (reqBody.status !== undefined) line.status = reqBody.status
-      if (reqBody.amountCents !== undefined) line.amountCents = reqBody.amountCents
-      stored.lines[index] = line
-      return jsonResponse(200, line)
+      if (lineMatch[3] && method === 'PUT') {
+        line.half = reqBody.half
+        stored.lines[index] = line
+        return jsonResponse(200, line)
+      }
+      if (method === 'PATCH') {
+        if (reqBody.status !== undefined) line.status = reqBody.status
+        if (reqBody.amountCents !== undefined) line.amountCents = reqBody.amountCents
+        stored.lines[index] = line
+        return jsonResponse(200, line)
+      }
+      if (line.billId !== null) return jsonResponse(409, { error: 'budget line is copied from a bill' })
+      if (method === 'PUT') {
+        Object.assign(line, {
+          name: reqBody.name,
+          amountCents: reqBody.amountCents,
+          dueDay: reqBody.dueDay ?? (line.half === 'first' ? 1 : 15),
+          payLink: reqBody.payLink ?? null,
+          countsTowardLeftover: reqBody.countsTowardLeftover ?? true,
+        })
+        stored.lines[index] = line
+        return jsonResponse(200, line)
+      }
+      if (method === 'DELETE') {
+        stored.lines.splice(index, 1)
+        return new Response(null, { status: 204 })
+      }
+      return jsonResponse(405, { error: 'method not allowed' })
     }
 
     const match = pathname.match(/^\/api\/months\/([^/]+)(?:\/income(?:\/(\d+))?)?$/)

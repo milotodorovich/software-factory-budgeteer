@@ -657,3 +657,305 @@ describe('MonthPage pay run', () => {
     expect(row('Savings').getByText('–')).toBeInTheDocument()
   })
 })
+
+describe('MonthPage month edits', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 9, 30))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const gift = makeLine({ id: 50, billId: null, name: 'Gift', amountCents: 2500, dueDay: 3 })
+
+  function row(name: string) {
+    return within(screen.getByText(name).closest('li')!)
+  }
+
+  async function openAdd(user: ReturnType<typeof userEvent.setup>, title: string) {
+    await user.click(await screen.findByRole('button', { name: `Add item to ${title}` }))
+    return within(await screen.findByRole('dialog', { name: `Add item to ${title}` }))
+  }
+
+  it('each half has an Add item button whose dialog has the fields, leftover on by default', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [rent] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+    expect(section('First half').getByRole('button', { name: 'Add item to First half' })).toHaveTextContent('Add item')
+    expect(section('Second half').getByRole('button', { name: 'Add item to Second half' })).toBeInTheDocument()
+
+    const dialog = await openAdd(user, 'Second half')
+    for (const label of ['Name', 'Amount ($)', 'Due day (optional)', 'Pay link (optional)']) {
+      expect(dialog.getByLabelText(label)).toBeInTheDocument()
+    }
+    expect(dialog.getByRole('switch', { name: 'Counts toward leftover' })).toBeChecked()
+    expect(dialog.getByText('Empty means the 15th.')).toBeInTheDocument()
+    expect(dialog.queryByRole('combobox')).not.toBeInTheDocument()
+    expect(dialog.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument()
+  })
+
+  it('Add item in the first half posts the item; the line and totals come from the refetch', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent, phone], income: [pay30, pay15] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$500.00')
+
+    const dialog = await openAdd(user, 'First half')
+    await user.type(dialog.getByLabelText('Name'), '  Birthday gift ')
+    await user.type(dialog.getByLabelText('Amount ($)'), '25.50')
+    await user.type(dialog.getByLabelText('Pay link (optional)'), 'https://shop.example.com')
+    await user.click(dialog.getByRole('button', { name: 'Add item' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.mutations).toEqual([
+      {
+        method: 'POST',
+        url: '/api/months/2026-12/lines',
+        body: {
+          half: 'first', name: 'Birthday gift', amountCents: 2550, dueDay: null,
+          payLink: 'https://shop.example.com', countsTowardLeftover: true,
+        },
+      },
+    ])
+    const first = section('First half')
+    const giftRow = within(first.getByText('Birthday gift').closest('li')!)
+    expect(giftRow.getByText('One-off')).toBeInTheDocument()
+    expect(giftRow.getByText('1st')).toBeInTheDocument()
+    expect(giftRow.getByText('$25.50')).toBeInTheDocument()
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$474.50')
+    expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$474.50')
+    expect(screen.getByTestId('Second half header leftover')).toHaveTextContent('-$35.99')
+    expect(screen.getByTestId('Month totals leftover')).toHaveTextContent('$438.51')
+  })
+
+  it('Add item in the second half, with a due day and not counted toward leftover', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [phone], income: [pay15] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Phone')
+
+    const dialog = await openAdd(user, 'Second half')
+    await user.type(dialog.getByLabelText('Name'), 'Repair')
+    await user.type(dialog.getByLabelText('Amount ($)'), '90')
+    await user.type(dialog.getByLabelText('Due day (optional)'), '31')
+    await user.click(dialog.getByRole('switch', { name: 'Counts toward leftover' }))
+    await user.click(dialog.getByRole('button', { name: 'Add item' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.mutations[0].body).toEqual({
+      half: 'second', name: 'Repair', amountCents: 9000, dueDay: 31, payLink: null, countsTowardLeftover: false,
+    })
+    const repair = row('Repair')
+    expect(repair.getByText('31st')).toBeInTheDocument()
+    expect(repair.getByText('Not counted')).toBeInTheDocument()
+    expect(repair.getByText('One-off')).toBeInTheDocument()
+    const totals = within(section('Second half').getByRole('group', { name: 'Second half totals' }))
+    expect(totals.getByText('Bills total').nextSibling).toHaveTextContent('$135.99')
+    expect(totals.getByText('Counted total').nextSibling).toHaveTextContent('$45.99')
+  })
+
+  it('validation errors show next to their field and block the send', async () => {
+    const api = installFakeMonthsApi({ '2027-04': { lines: [] } })
+    const user = userEvent.setup()
+    renderRoute('/months/2027-04')
+    const dialog = await openAdd(user, 'First half')
+
+    await user.click(dialog.getByRole('button', { name: 'Add item' }))
+    expect(dialog.getByText('Enter a name.')).toBeInTheDocument()
+    expect(dialog.getByText('Enter an amount.')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
+
+    await user.type(dialog.getByLabelText('Name'), 'Gift')
+    await user.type(dialog.getByLabelText('Amount ($)'), '1.234')
+    await user.type(dialog.getByLabelText('Due day (optional)'), '31')
+    await user.type(dialog.getByLabelText('Pay link (optional)'), 'shop.example.com')
+    await user.click(dialog.getByRole('button', { name: 'Add item' }))
+    expect(dialog.queryByText('Enter a name.')).not.toBeInTheDocument()
+    expect(dialog.getByText('Enter a dollar amount of 0 or more, with at most 2 decimal places.')).toBeInTheDocument()
+    expect(dialog.getByText('Enter a day from 1 to 30, or leave it empty.')).toBeInTheDocument()
+    expect(dialog.getByText('Enter a full web address starting with http:// or https://.')).toBeInTheDocument()
+    expect(dialog.getByLabelText('Due day (optional)')).toHaveAttribute('aria-invalid', 'true')
+
+    expect(api.mutations).toEqual([])
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('an API error shows in the dialog, which stays open', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    const dialog = await openAdd(user, 'First half')
+    await user.type(dialog.getByLabelText('Name'), 'Gift')
+    await user.type(dialog.getByLabelText('Amount ($)'), '5')
+    api.nextError = { status: 400, body: { error: 'dueDay: must be an integer from 1 to 31' } }
+    await user.click(dialog.getByRole('button', { name: 'Add item' }))
+
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Could not save the item: dueDay: must be an integer from 1 to 31')
+    expect(screen.getByRole('dialog', { name: 'Add item to First half' })).toBeInTheDocument()
+    expect(dialog.getByLabelText('Name')).toHaveValue('Gift')
+  })
+
+  it('Cancel closes the dialog without a request', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    const dialog = await openAdd(user, 'First half')
+    await user.type(dialog.getByLabelText('Name'), 'Gift')
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(api.mutations).toEqual([])
+  })
+
+  it('a half with no lines still says so and offers Add item', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [] } })
+    renderRoute('/')
+    for (const title of ['First half', 'Second half']) {
+      const s = await findSection(title)
+      expect(s.getByText('No bills in this half.')).toBeInTheDocument()
+      expect(s.getByRole('button', { name: `Add item to ${title}` })).toBeInTheDocument()
+    }
+  })
+
+  it('a one-off shows a One-off badge; the pencil opens the dialog prefilled and Save PUTs', async () => {
+    const api = installFakeMonthsApi({
+      '2026-12': { lines: [rent, { ...gift, payLink: 'https://shop.example.com', status: 'submitted' }], income: [pay30] },
+    })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Gift')
+    expect(row('Gift').getByText('One-off')).toBeInTheDocument()
+    expect(row('Rent').queryByText('One-off')).not.toBeInTheDocument()
+
+    await user.click(row('Gift').getByRole('button', { name: 'Edit Gift' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit one-off item' }))
+    expect(dialog.getByLabelText('Name')).toHaveValue('Gift')
+    expect(dialog.getByLabelText('Amount ($)')).toHaveValue('25.00')
+    expect(dialog.getByLabelText('Due day (optional)')).toHaveValue('3')
+    expect(dialog.getByLabelText('Pay link (optional)')).toHaveValue('https://shop.example.com')
+    expect(dialog.getByRole('switch', { name: 'Counts toward leftover' })).toBeChecked()
+
+    await user.clear(dialog.getByLabelText('Name'))
+    await user.type(dialog.getByLabelText('Name'), 'Gift card')
+    await user.clear(dialog.getByLabelText('Amount ($)'))
+    await user.type(dialog.getByLabelText('Amount ($)'), '40')
+    await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.mutations).toEqual([
+      {
+        method: 'PUT',
+        url: '/api/months/2026-12/lines/50',
+        body: { name: 'Gift card', amountCents: 4000, dueDay: 3, payLink: 'https://shop.example.com', countsTowardLeftover: true },
+      },
+    ])
+    expect(row('Gift card').getByText('$40.00')).toBeInTheDocument()
+    expect(row('Gift card').getByRole('button', { name: 'Mark Gift card paid' })).toBeInTheDocument()
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$460.00')
+  })
+
+  it('clicking a one-off’s amount opens the same dialog', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [gift] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Gift')
+    await user.click(row('Gift').getByText('$25.00'))
+    expect(await screen.findByRole('dialog', { name: 'Edit one-off item' })).toBeInTheDocument()
+    expect(screen.queryByRole('form', { name: 'Edit amount for Gift' })).not.toBeInTheDocument()
+  })
+
+  it('Remove needs a confirming second click before it sends DELETE', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent, gift], income: [pay30] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Gift')
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$475.00')
+
+    await user.click(row('Gift').getByRole('button', { name: 'Edit Gift' }))
+    const dialog = within(await screen.findByRole('dialog', { name: 'Edit one-off item' }))
+    await user.click(dialog.getByRole('button', { name: 'Remove Gift' }))
+    expect(api.mutations).toEqual([])
+    const confirm = dialog.getByRole('button', { name: 'Confirm remove Gift' })
+    expect(confirm).toHaveTextContent('Confirm remove')
+
+    await user.click(confirm)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.mutations).toEqual([{ method: 'DELETE', url: '/api/months/2026-12/lines/50', body: undefined }])
+    expect(screen.queryByText('Gift')).not.toBeInTheDocument()
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$500.00')
+  })
+
+  it('a failed remove shows the error in the dialog', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [gift] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Gift')
+    await user.click(row('Gift').getByRole('button', { name: 'Edit Gift' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    await user.click(dialog.getByRole('button', { name: 'Remove Gift' }))
+    api.nextError = { status: 409, body: { error: 'budget line is copied from a bill' } }
+    await user.click(dialog.getByRole('button', { name: 'Confirm remove Gift' }))
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Could not remove Gift: budget line is copied from a bill')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('copied lines have no One-off badge, no Remove, and keep the inline amount editor', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [rent] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+    expect(row('Rent').queryByText('One-off')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument()
+    await user.click(row('Rent').getByRole('button', { name: 'Edit amount for Rent' }))
+    expect(screen.getByRole('form', { name: 'Edit amount for Rent' })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /remove/i })).not.toBeInTheDocument()
+  })
+
+  it('every line has a Move button naming the other half', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [rent, phone, gift] } })
+    renderRoute('/')
+    await screen.findByText('Rent')
+    expect(row('Rent').getByRole('button', { name: 'Move Rent to the second half' })).toBeInTheDocument()
+    expect(row('Gift').getByRole('button', { name: 'Move Gift to the second half' })).toBeInTheDocument()
+    expect(row('Phone').getByRole('button', { name: 'Move Phone to the first half' })).toBeInTheDocument()
+  })
+
+  it('Move shifts a line to the other half and both leftovers update, then back', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent, savings, phone], income: [pay30, pay15] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$500.00')
+    expect(screen.getByTestId('Second half header leftover')).toHaveTextContent('-$35.99')
+    const monthLeftover = screen.getByTestId('Month totals leftover').textContent
+
+    await user.click(row('Rent').getByRole('button', { name: 'Move Rent to the second half' }))
+    await waitFor(() => expect(section('Second half').getByText('Rent')).toBeInTheDocument())
+    expect(section('First half').queryByText('Rent')).not.toBeInTheDocument()
+    expect(api.mutations).toEqual([{ method: 'PUT', url: '/api/months/2026-12/lines/1/half', body: { half: 'second' } }])
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$2,000.00')
+    expect(screen.getByTestId('Second half header leftover')).toHaveTextContent('-$1,535.99')
+    expect(screen.getByTestId('Month totals leftover').textContent).toBe(monthLeftover)
+
+    await user.click(row('Rent').getByRole('button', { name: 'Move Rent to the first half' }))
+    await waitFor(() => expect(section('First half').getByText('Rent')).toBeInTheDocument())
+    expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$500.00')
+  })
+
+  it('a move error shows inline on the row and the line stays put', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+    api.nextError = { status: 404, body: { error: 'budget line not found' } }
+    await user.click(row('Rent').getByRole('button', { name: 'Move Rent to the second half' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not move Rent: budget line not found')
+    expect(row('Rent').getByRole('alert')).toBe(alert)
+    expect(section('First half').getByText('Rent')).toBeInTheDocument()
+  })
+})

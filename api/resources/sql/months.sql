@@ -69,3 +69,39 @@ SET status = COALESCE(:status, status),
     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = :id AND budget_month_id = :budget_month_id
 RETURNING *;
+
+-- :name get-line :? :1
+-- :doc Line :id of budget month :budget_month_id, or nil (also nil for a line of
+-- another month). Handlers use it to tell an unknown line (404) from a copied
+-- line that cannot change this way (409).
+SELECT * FROM budget_lines WHERE id = :id AND budget_month_id = :budget_month_id;
+
+-- :name update-one-off! :<! :1
+-- :doc Sets every editable field of one-off line :id (bill_id IS NULL) in budget
+-- month :budget_month_id and returns it, or nil when that month has no such
+-- one-off. Status and half never change here; a copied line is never touched.
+UPDATE budget_lines
+SET name = :name,
+    amount_cents = :amount_cents,
+    due_day = :due_day,
+    pay_link = :pay_link,
+    counts_toward_leftover = :counts_toward_leftover,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = :id AND budget_month_id = :budget_month_id AND bill_id IS NULL
+RETURNING *;
+
+-- :name delete-one-off! :! :n
+-- :doc Deletes one-off line :id (bill_id IS NULL) of budget month
+-- :budget_month_id; returns rows deleted (0 or 1). A copied line is never deleted.
+DELETE FROM budget_lines
+WHERE id = :id AND budget_month_id = :budget_month_id AND bill_id IS NULL;
+
+-- :name update-line-half! :<! :1
+-- :doc Moves line :id of budget month :budget_month_id to half :half (this month
+-- only) and returns it, or nil if that month has no such line. Works on copied
+-- and one-off lines; the source bill's half is never touched.
+UPDATE budget_lines
+SET half = :half,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = :id AND budget_month_id = :budget_month_id
+RETURNING *;

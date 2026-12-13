@@ -1,7 +1,10 @@
 (ns budgeteer.routes.months
   "Budget months under /api/months: list, create (copying the active bills and
-  prefilling income), read with totals, income entry create/update/delete, and
-  the pay run's line update (status and this month's amount).
+  prefilling income), read with totals, income entry create/update/delete, the
+  pay run's line update (status and this month's amount), and the month edits:
+  one-off line create/edit/remove (POST /lines, PUT and DELETE /lines/:id; a
+  copied line answers 409) and moving any line to the other half for this month
+  only (PUT /lines/:id/half; the source bill's half never changes).
 
   Handlers are thin: malli coerces the request, budgeteer.domain.month owns every
   rule (which bills are copied, the prefill source, totals, order, mapping), and
@@ -89,6 +92,28 @@
    [:fn {:error/message "should have status or amountCents"}
     (fn [m] (or (contains? m :status) (contains? m :amountCents)))]])
 
+(def ^:private one-off-fields
+  [[:name :string]
+   [:amountCents [:int {:min 0}]]
+   [:dueDay {:optional true} [:maybe :int]]
+   [:payLink {:optional true} [:maybe :string]]
+   [:countsTowardLeftover {:optional true} :boolean]])
+
+(def OneOffInput
+  "A one-off line for one half of this month. dueDay omitted or null defaults to
+  the half's first day; the range check against the month's last day is done by
+  budgeteer.domain.month/validate-one-off."
+  (into [:map [:half Half]] one-off-fields))
+
+(def OneOffUpdate
+  "A one-off line's editable fields. status and half are not part of the body
+  (extra keys are stripped): status changes through PATCH, half through
+  PUT .../half."
+  (into [:map] one-off-fields))
+
+(def HalfMove
+  [:map [:half Half]])
+
 (def YmPath
   [:map [:ym YearMonth]])
 
@@ -108,6 +133,9 @@
 
 (def ^:private line-not-found
   {:status 404 :body {:error "budget line not found"}})
+
+(def ^:private cannot-change-copied
+  {:status 409 :body {:error "budget line is copied from a bill: only one-off lines can be edited or removed"}})
 
 (defn- load-month-body
   "The month body for stored month `row`, read through `db-spec`."
@@ -213,6 +241,63 @@
         {:status 200 :body (month/row->line row)}
         line-not-found))))
 
+;; --- month edits: one-off lines and moving a line ---------------------------
+
+(defn- with-line
+  "Calls (f month-row line) for line :id of the month named by :ym, or 404s
+  (unknown month, unknown line, or a line of another month)."
+  [{:keys [datasource parameters] :as request} f]
+  (with-month request
+    (fn [{:keys [id] :as month-row}]
+      (if-let [row (db/get-line datasource {:budget_month_id id
+                                            :id (get-in parameters [:path :id])})]
+        (f month-row (month/row->line row))
+        line-not-found))))
+
+(defn create-one-off-handler [{:keys [datasource parameters] :as request}]
+  (with-month request
+    (fn [{:keys [id month]}]
+      (let [one-off (month/prepare-one-off (:body parameters))]
+        (if-let [error (month/validate-one-off month one-off)]
+          {:status 400 :body {:error error}}
+          {:status 201
+           :body (month/row->line
+                  (db/insert-line! datasource (month/line->row id (month/one-off->line one-off))))})))))
+
+(defn update-one-off-handler [{:keys [datasource parameters] :as request}]
+  (with-line request
+    (fn [{:keys [id month]} line]
+      (if-not (month/one-off? line)
+        cannot-change-copied
+        (let [one-off (month/prepare-one-off (assoc (:body parameters) :half (:half line)))]
+          (if-let [error (month/validate-one-off month one-off)]
+            {:status 400 :body {:error error}}
+            (if-let [row (db/update-one-off! datasource
+                                             (assoc (month/line->row id (month/one-off->line one-off))
+                                                    :id (:id line)))]
+              {:status 200 :body (month/row->line row)}
+              line-not-found)))))))
+
+(defn delete-one-off-handler [{:keys [datasource] :as request}]
+  (with-line request
+    (fn [{:keys [id]} line]
+      (cond
+        (not (month/one-off? line)) cannot-change-copied
+        (pos? (db/delete-one-off! datasource {:budget_month_id id :id (:id line)})) {:status 204}
+        :else line-not-found))))
+
+(defn move-line-handler [{:keys [datasource parameters] :as request}]
+  (with-line request
+    (fn [{:keys [id]} line]
+      (let [half (get-in parameters [:body :half])]
+        (if (= half (:half line))
+          {:status 200 :body line}
+          (if-let [row (db/update-line-half! datasource {:budget_month_id id
+                                                         :id (:id line)
+                                                         :half half})]
+            {:status 200 :body (month/row->line row)}
+            line-not-found))))))
+
 ;; --- routes ------------------------------------------------------------------
 
 (def routes
@@ -256,11 +341,39 @@
                            400 {:body ErrorBody}
                            404 {:body ErrorBody}}
                :handler   delete-income-handler}}]
+    ["/lines"
+     {:post {:summary    "Add a one-off line (no source bill, never copied) to a half of this month"
+             :parameters {:body OneOffInput}
+             :responses  {201 {:body Line}
+                          400 {:body ErrorBody}
+                          404 {:body ErrorBody}}
+             :handler    create-one-off-handler}}]
     ["/lines/:id"
-     {:parameters {:path LinePath}
-      :patch {:summary    "Pay run: set a line's status and/or its amount for this month only"
-              :parameters {:body LinePatch}
-              :responses  {200 {:body Line}
-                           400 {:body ErrorBody}
-                           404 {:body ErrorBody}}
-              :handler    update-line-handler}}]]])
+     {:parameters {:path LinePath}}
+     [""
+      {:patch  {:summary    "Pay run: set a line's status and/or its amount for this month only"
+                :parameters {:body LinePatch}
+                :responses  {200 {:body Line}
+                             400 {:body ErrorBody}
+                             404 {:body ErrorBody}}
+                :handler    update-line-handler}
+       :put    {:summary    "Edit a one-off line (409 for a copied line)"
+                :parameters {:body OneOffUpdate}
+                :responses  {200 {:body Line}
+                             400 {:body ErrorBody}
+                             404 {:body ErrorBody}
+                             409 {:body ErrorBody}}
+                :handler    update-one-off-handler}
+       :delete {:summary   "Remove a one-off line (409 for a copied line)"
+                :responses {204 {}
+                            400 {:body ErrorBody}
+                            404 {:body ErrorBody}
+                            409 {:body ErrorBody}}
+                :handler   delete-one-off-handler}}]
+     ["/half"
+      {:put {:summary    "Move a line to a half for this month only (the source bill's half is unchanged)"
+             :parameters {:body HalfMove}
+             :responses  {200 {:body Line}
+                          400 {:body ErrorBody}
+                          404 {:body ErrorBody}}
+             :handler    move-line-handler}}]]]])
