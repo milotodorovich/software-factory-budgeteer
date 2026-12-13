@@ -160,6 +160,7 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
             <SelectContent>
               <SelectItem value="monthly">Monthly</SelectItem>
               <SelectItem value="annual">Annual</SelectItem>
+              <SelectItem value="installment">Installment</SelectItem>
             </SelectContent>
           </Select>
         </Field>
@@ -181,6 +182,32 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
           </Field>
         )}
       </div>
+
+      {values.kind === 'installment' && (
+        <div className="grid grid-cols-2 items-start gap-4">
+          <Field id={id('remainingBalance')} label="Remaining balance ($)" error={errors.remainingBalance}>
+            <Input
+              id={id('remainingBalance')}
+              value={values.remainingBalance}
+              onChange={(e) => set('remainingBalance', e.target.value)}
+              inputMode="decimal"
+              placeholder="0.00"
+              autoComplete="off"
+              {...invalidProps('remainingBalance')}
+            />
+          </Field>
+
+          <Field id={id('endDate')} label="End date" error={errors.endDate}>
+            <Input
+              id={id('endDate')}
+              type="date"
+              value={values.endDate}
+              onChange={(e) => set('endDate', e.target.value)}
+              {...invalidProps('endDate')}
+            />
+          </Field>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 items-start gap-4">
         <Field id={id('dueDay')} label="Due day" error={errors.dueDay}>

@@ -15,6 +15,8 @@ export function makeBill(overrides: Partial<Bill> & { id: number }): Bill {
     half: 'first',
     payLink: null,
     countsTowardLeftover: true,
+    remainingBalanceCents: null,
+    endDate: null,
     active: true,
     ...overrides,
   }

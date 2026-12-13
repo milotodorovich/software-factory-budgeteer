@@ -1,6 +1,8 @@
 (ns budgeteer.routes.months-test
   "System tests for /api/months: a :test system on a temp-file SQLite, over HTTP."
   (:require [budgeteer.db :as db]
+            [budgeteer.db.bills :as db.bills]
+            [budgeteer.db.history :as db.history]
             [budgeteer.db.months :as db.months]
             [budgeteer.routes.months :as months]
             [budgeteer.test-system :as ts :refer [http-delete http-get http-patch http-post http-put with-system]]
@@ -65,7 +67,8 @@
         (let [line (first (get-in body [:halves :first :lines]))]
           (is (int? (:id line)))
           (is (= {:billId (:id rent*) :name "Rent" :amountCents 150000 :dueDay 1 :half "first"
-                  :payLink "https://landlord.example.com" :countsTowardLeftover true :status "due"}
+                  :payLink "https://landlord.example.com" :countsTowardLeftover true :status "due"
+                  :installment nil}
                  (dissoc line :id))))
         (is (false? (:countsTowardLeftover (second (get-in body [:halves :first :lines])))))
         (is (every? #(= "due" (:status %)) (all-lines body))))
@@ -468,7 +471,8 @@
           tables     ["budget_months" "budget_lines" "income_entries"]]
       (doseq [t tables]
         (is (= 1 (:n (db/table-exists ds {:name t}))) t))
-      (ragtime/rollback-last store index 1)
+      ;; 004-installment-loans comes after 003-budget-months; roll both back.
+      (ragtime/rollback-last store index 2)
       (doseq [t tables]
         (is (= 0 (:n (db/table-exists ds {:name t}))) (str "down drops " t)))
       (is (= 1 (:n (db/table-exists ds {:name "bills"}))) "and leaves bills"))))
@@ -503,7 +507,8 @@
         (is (m/validate months/Line (:json r)))
         (is (int? (get-in r [:json :id])))
         (is (= {:billId nil :name "Birthday gift" :amountCents 2500 :dueDay 18 :half "second"
-                :payLink "https://shop.example.com/pay" :countsTowardLeftover true :status "due"}
+                :payLink "https://shop.example.com/pay" :countsTowardLeftover true :status "due"
+                :installment nil}
                (dissoc (:json r) :id))))
       (testing "it is listed in its half and the totals include it"
         (let [after (month-body sys "2026-12")]
@@ -596,7 +601,8 @@
           (is (= 200 (:status r)))
           (is (m/validate months/Line (:json r)))
           (is (= {:id (:id gift) :billId nil :name "Gift card" :amountCents 4000 :dueDay 20
-                  :half "second" :payLink nil :countsTowardLeftover false :status "submitted"}
+                  :half "second" :payLink nil :countsTowardLeftover false :status "submitted"
+                  :installment nil}
                  (:json r)))
           (is (= (:json r) (line-named (month-body sys "2026-12") "Gift card")))))
       (testing "omitted optional fields take the create defaults; dueDay the current half's first day"
@@ -747,3 +753,230 @@
     (let [jan (create-month! sys "2027-01")]
       (is (= ["Rent"] (map :name (all-lines jan))))
       (is (every? some? (map :billId (all-lines jan)))))))
+
+;; --- installment loans -----------------------------------------------------------
+
+(def car-loan
+  {:name "Car loan" :amountCents 12000 :kind "installment" :dueDay 31
+   :remainingBalanceCents 420000 :endDate "2027-03-10"
+   :payLink "https://lender.example.com/pay"})
+
+(defn- bill-balance [sys id]
+  (get-in (http-get sys (str "/api/bills/" id)) [:json :remainingBalanceCents]))
+
+(deftest installment-copy-rule
+  (with-system [sys (ts/temp-db-path)]
+    (let [loan     (create-bill! sys car-loan)
+          paid-off (create-bill! sys (assoc car-loan :name "Card paydown" :remainingBalanceCents 0
+                                            :dueDay 20 :endDate "2027-12-31"))
+          old      (create-bill! sys (assoc car-loan :name "Old loan" :endDate "2030-01-01"))
+          _        (http-post sys (str "/api/bills/" (:id old) "/archive"))
+          feb      (create-month! sys "2027-02")
+          mar      (create-month! sys "2027-03")
+          apr      (create-month! sys "2027-04")]
+      (testing "copied on or before the end month, with the line built like a monthly line"
+        (is (m/validate months/MonthBody feb))
+        (is (= {:billId (:id loan) :name "Car loan" :amountCents 12000 :dueDay 28 :half "second"
+                :payLink "https://lender.example.com/pay" :countsTowardLeftover true :status "due"
+                :installment {:paymentCents 12000 :balanceAfterCents 408000 :capped false}}
+               (dissoc (line-named feb "Car loan") :id)))
+        (is (some? (line-named mar "Car loan")) "copied into the end month")
+        (is (nil? (line-named apr "Car loan")) "not into the month after"))
+      (testing "a balance of 0 does not stop the copy"
+        (is (= {:paymentCents 0 :balanceAfterCents 0 :capped true}
+               (:installment (line-named apr "Card paydown")))))
+      (testing "archived installment bills are never copied"
+        (is (not-any? #(= (:id old) (:billId %)) (concat (all-lines feb) (all-lines mar) (all-lines apr)))))
+      (testing "the end date is the bill's: changing it changes later copies only"
+        (http-put sys (str "/api/bills/" (:id loan)) (assoc car-loan :half "second" :endDate "2027-05-01"))
+        (is (some? (line-named (create-month! sys "2027-05") "Car loan")))
+        (is (nil? (line-named (month-body sys "2027-04") "Car loan")))
+        (is (some? (line-named (month-body sys "2027-05") "Card paydown")))))))
+
+(defn- loan-fixture!
+  "Rent (monthly), a car loan (installment, balance `balance`), month 2027-01
+  with income in both halves, and a one-off. Returns {:loan bill :month body}."
+  [sys balance]
+  (create-bill! sys rent)
+  (let [loan (create-bill! sys (assoc car-loan :remainingBalanceCents balance))]
+    (create-month! sys "2027-01")
+    (add-income! sys "2027-01" {:half "first" :amountCents 200000})
+    (add-income! sys "2027-01" {:half "second" :amountCents 20000})
+    (add-one-off! sys "2027-01" {:half "second" :name "Gift" :amountCents 3000})
+    {:loan loan :month (month-body sys "2027-01")}))
+
+(deftest paying-an-installment-line-lowers-the-balance
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan month]} (loan-fixture! sys 420000)
+          line  (line-named month "Car loan")
+          path  (line-path "2027-01" (:id line))
+          patch (fn [body] (http-patch sys path body))]
+      (is (= {:paymentCents 12000 :balanceAfterCents 408000 :capped false} (:installment line)))
+      (testing "due -> submitted does not touch the balance"
+        (let [r (patch {:status "submitted"})]
+          (is (= 200 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= 420000 (bill-balance sys (:id loan))))))
+      (testing "submitted -> paid lowers it by the line's amount"
+        (let [r (patch {:status "paid"})]
+          (is (= 200 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= {:paymentCents 12000 :balanceAfterCents 408000 :capped false}
+                 (get-in r [:json :installment])))
+          (is (= 408000 (bill-balance sys (:id loan))))
+          (is (= (:json r) (line-named (month-body sys "2027-01") "Car loan")) "GET agrees")))
+      (testing "paid -> paid changes nothing"
+        (is (= 200 (:status (patch {:status "paid"}))))
+        (is (= 408000 (bill-balance sys (:id loan)))))
+      (testing "paid -> submitted restores it"
+        (let [r (patch {:status "submitted"})]
+          (is (= 420000 (bill-balance sys (:id loan))))
+          (is (= {:paymentCents 12000 :balanceAfterCents 408000 :capped false}
+                 (get-in r [:json :installment])))))
+      (testing "pay again, then paid -> due restores it too"
+        (patch {:status "paid"})
+        (is (= 408000 (bill-balance sys (:id loan))) "pay, step back, pay = one payment")
+        (patch {:status "due"})
+        (is (= 420000 (bill-balance sys (:id loan)))))
+      (testing "due -> paid directly"
+        (patch {:status "paid"})
+        (is (= 408000 (bill-balance sys (:id loan))))))))
+
+(deftest a-paid-line-keeps-its-figures-while-the-balance-moves-on
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan]} (loan-fixture! sys 420000)
+          jan  (line-named (month-body sys "2027-01") "Car loan")
+          feb  (line-named (create-month! sys "2027-02") "Car loan")]
+      (http-patch sys (line-path "2027-01" (:id jan)) {:status "paid"})
+      (is (= {:paymentCents 12000 :balanceAfterCents 396000 :capped false}
+             (get-in (http-patch sys (line-path "2027-02" (:id feb)) {:status "paid"}) [:json :installment])))
+      (is (= 396000 (bill-balance sys (:id loan))))
+      (testing "January still shows the balance stored when it was paid"
+        (is (= {:paymentCents 12000 :balanceAfterCents 408000 :capped false}
+               (:installment (line-named (month-body sys "2027-01") "Car loan")))))
+      (testing "an unpaid line in a third month shows the figures against today's balance"
+        (is (= {:paymentCents 12000 :balanceAfterCents 384000 :capped false}
+               (:installment (line-named (create-month! sys "2027-03") "Car loan"))))))))
+
+(deftest capped-payment
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan month]} (loan-fixture! sys 5000)
+          line (line-named month "Car loan")
+          path (line-path "2027-01" (:id line))]
+      (is (= {:paymentCents 5000 :balanceAfterCents 0 :capped true} (:installment line))
+          "before paying, the line says the payment is capped")
+      (let [r (http-patch sys path {:status "paid"})]
+        (is (= {:paymentCents 5000 :balanceAfterCents 0 :capped true} (get-in r [:json :installment])))
+        (is (= 12000 (get-in r [:json :amountCents])) "the line's amount is not changed by the cap"))
+      (is (= 0 (bill-balance sys (:id loan))) "never below zero")
+      (testing "totals and leftover use the line's amount, not the capped payment"
+        (let [body (month-body sys "2027-01")]
+          (is (= {:billsCents 15000 :countedCents 15000 :incomeCents 20000 :leftoverCents 5000}
+                 (get-in body [:halves :second :totals])))))
+      (http-patch sys path {:status "submitted"})
+      (is (= 5000 (bill-balance sys (:id loan))) "stepping back restores 5,000"))))
+
+(deftest amount-change-on-a-paid-installment-line
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan month]} (loan-fixture! sys 420000)
+          path (line-path "2027-01" (:id (line-named month "Car loan")))]
+      (http-patch sys path {:status "paid"})
+      (let [before (month-body sys "2027-01")]
+        (doseq [body [{:amountCents 13000} {:amountCents 13000 :status "paid"}]]
+          (testing (pr-str body)
+            (let [r (http-patch sys path body)]
+              (is (= 409 (:status r)))
+              (is (= {:error "step the line back from paid before changing its amount"} (:json r))))
+            (is (= before (month-body sys "2027-01")) "nothing changed")
+            (is (= 408000 (bill-balance sys (:id loan)))))))
+      (testing "the same amount while paid changes nothing and is fine"
+        (is (= 200 (:status (http-patch sys path {:amountCents 12000}))))
+        (is (= 408000 (bill-balance sys (:id loan)))))
+      (testing "step back and a new amount together: step back first, then the amount"
+        (let [r (http-patch sys path {:status "submitted" :amountCents 13000})]
+          (is (= 200 (:status r)))
+          (is (= 13000 (get-in r [:json :amountCents])))
+          (is (= 420000 (bill-balance sys (:id loan))) "the old 12,000 came back")))
+      (testing "to paid with an amount: the amount first, then the payment"
+        (let [r (http-patch sys path {:status "paid" :amountCents 14000})]
+          (is (= 200 (:status r)))
+          (is (= {:paymentCents 14000 :balanceAfterCents 406000 :capped false}
+                 (get-in r [:json :installment])))
+          (is (= 406000 (bill-balance sys (:id loan)))))))))
+
+(deftest other-lines-never-touch-a-bill
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [month]} (loan-fixture! sys 420000)
+          bills-before (:json (http-get sys "/api/bills?includeArchived=true"))]
+      (doseq [name ["Rent" "Gift"]
+              :let [path (line-path "2027-01" (:id (line-named month name)))]
+              status ["submitted" "paid" "due" "paid" "submitted"]]
+        (let [r (http-patch sys path {:status status})]
+          (is (= 200 (:status r)))
+          (is (nil? (get-in r [:json :installment])) name)))
+      (is (= bills-before (:json (http-get sys "/api/bills?includeArchived=true"))) "every bill unchanged")
+      (testing "amount changes on paid monthly and one-off lines still work"
+        (is (= 200 (:status (http-patch sys (line-path "2027-01" (:id (line-named month "Rent")))
+                                        {:amountCents 1}))))))))
+
+(deftest archived-installment-bill-lines-keep-their-figures
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan month]} (loan-fixture! sys 420000)
+          path (line-path "2027-01" (:id (line-named month "Car loan")))]
+      (http-post sys (str "/api/bills/" (:id loan) "/archive"))
+      (is (= {:paymentCents 12000 :balanceAfterCents 408000 :capped false}
+             (:installment (line-named (month-body sys "2027-01") "Car loan"))))
+      (http-patch sys path {:status "paid"})
+      (is (= 408000 (bill-balance sys (:id loan))) "paying still lowers the archived bill's balance"))))
+
+(deftest line-responses-carry-installment
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [month]} (loan-fixture! sys 420000)
+          line (line-named month "Car loan")
+          r    (http-put sys (half-path "2027-01" (:id line)) {:half "first"})]
+      (is (= 200 (:status r)))
+      (is (m/validate months/Line (:json r)))
+      (is (= (:installment line) (get-in r [:json :installment])) "moving a line")
+      (is (= (:json r) (:json (http-put sys (half-path "2027-01" (:id line)) {:half "first"})))
+          "moving to the half it is in")
+      (is (nil? (get-in (http-post sys (lines-path "2027-01") {:half "first" :name "X" :amountCents 1})
+                        [:json :installment]))
+          "a new one-off"))))
+
+(deftest balance-and-status-change-in-one-transaction
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan month]} (loan-fixture! sys 420000)
+          path (line-path "2027-01" (:id (line-named month "Car loan")))]
+      (doseq [[desc target] [["the line's figures fail" #'db.months/update-line-balance!]
+                             ["the bill's balance fails" #'db.bills/update-bill-balance!]]]
+        (testing desc
+          (with-redefs-fn {target (fn [& _] (throw (ex-info "disk on fire" {})))}
+            (fn []
+              (is (= 500 (:status (http-patch sys path {:status "paid"}))))))
+          (is (= month (month-body sys "2027-01")) "the status change rolled back")
+          (is (= 420000 (bill-balance sys (:id loan))) "the balance rolled back")))
+      (testing "and the payment then works"
+        (is (= 200 (:status (http-patch sys path {:status "paid"}))))
+        (is (= 408000 (bill-balance sys (:id loan))))))))
+
+(deftest installment-migration-is-additive-and-rolls-back
+  (with-system [sys (ts/temp-db-path)]
+    (let [ds         (get-in sys [:database :datasource])
+          store      (ragtime-jdbc/sql-database ds)
+          migrations (ragtime-jdbc/load-resources "migrations")
+          index      (ragtime/into-index migrations)
+          columns    (fn [t] (set (map :name (ts/column-names ds {:table t}))))
+          bill-cols  #{"remaining_balance_cents" "end_date"}
+          line-cols  #{"balance_applied_cents" "balance_after_cents"}
+          bills-before (columns "bills")
+          lines-before (columns "budget_lines")]
+      (is (every? bills-before bill-cols))
+      (is (every? lines-before line-cols))
+      (create-bill! sys car-loan)
+      (create-month! sys "2027-01")
+      (ragtime/rollback-last store index 1)
+      (testing "down drops only the four new columns and keeps the data"
+        (is (= (apply disj bills-before bill-cols) (columns "bills")))
+        (is (= (apply disj lines-before line-cols) (columns "budget_lines")))
+        (is (= 1 (count (db.history/all-lines ds))) "the line is still there")
+        (is (= 1 (count (db.bills/list-bills ds {:include-archived 1}))) "and the bill")))))

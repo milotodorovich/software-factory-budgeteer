@@ -959,3 +959,96 @@ describe('MonthPage month edits', () => {
     expect(section('First half').getByText('Rent')).toBeInTheDocument()
   })
 })
+
+describe('MonthPage installment lines', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 9, 30))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const loan = makeLine({ id: 5, billId: 50, name: 'Car loan', amountCents: 12000, dueDay: 10 })
+  const card = makeLine({ id: 6, billId: 60, name: 'Card paydown', amountCents: 12000, dueDay: 20, half: 'second' })
+
+  function row(name: string) {
+    return within(screen.getByText(name).closest('li')!)
+  }
+
+  it('shows the balance after this payment under the name, and the cap when capped', async () => {
+    installFakeMonthsApi({ '2026-12': { lines: [rent, loan, card] } }, [], { 50: 420000, 60: 5000 })
+    renderRoute('/')
+    await screen.findByText('Car loan')
+
+    expect(row('Car loan').getByText('Balance after this payment $4,080.00')).toBeInTheDocument()
+    expect(row('Car loan').queryByText(/Payment capped/)).not.toBeInTheDocument()
+
+    expect(row('Card paydown').getByText('Balance after this payment $0.00')).toBeInTheDocument()
+    expect(row('Card paydown').getByText('Payment capped at $50.00 (the remaining balance)')).toBeInTheDocument()
+    expect(row('Card paydown').getByText('$120.00')).toBeInTheDocument()
+
+    expect(row('Rent').queryByText(/Balance after this payment/)).not.toBeInTheDocument()
+    expect(row('Rent').queryByText(/Payment capped/)).not.toBeInTheDocument()
+  })
+
+  it('a status change refreshes the installment figures and invalidates the bills list', async () => {
+    // Two lines of the same loan (bill 50) in one month: paying one leaves less
+    // for the other, whose figures come back from the API.
+    const extra = makeLine({ id: 7, billId: 50, name: 'Car loan (extra)', amountCents: 12000, dueDay: 12 })
+    const api = installFakeMonthsApi({ '2026-12': { lines: [loan, extra] } }, [], { 50: 15000 })
+    const user = userEvent.setup()
+    const { queryClient } = renderRoute('/')
+    const billsKey = ['bills', { includeArchived: false }]
+    queryClient.setQueryData(billsKey, [])
+    await screen.findByText('Car loan (extra)')
+    expect(row('Car loan (extra)').getByText('Balance after this payment $30.00')).toBeInTheDocument()
+    expect(row('Car loan (extra)').queryByText(/Payment capped/)).not.toBeInTheDocument()
+
+    await user.click(row('Car loan').getByRole('button', { name: 'Mark Car loan submitted' }))
+    await user.click(await row('Car loan').findByRole('button', { name: 'Mark Car loan paid' }))
+    await waitFor(() => expect(api.loans.balances[50]).toBe(3000))
+    expect(await row('Car loan (extra)').findByText('Balance after this payment $0.00')).toBeInTheDocument()
+    expect(row('Car loan (extra)').getByText('Payment capped at $30.00 (the remaining balance)')).toBeInTheDocument()
+    expect(row('Car loan').getByText('Balance after this payment $30.00')).toBeInTheDocument()
+    expect(queryClient.getQueryState(billsKey)?.isInvalidated).toBe(true)
+
+    queryClient.setQueryData(billsKey, [])
+    await user.click(row('Car loan').getByRole('button', { name: 'Step Car loan back to submitted' }))
+    await waitFor(() => expect(api.loans.balances[50]).toBe(15000))
+    expect(await row('Car loan (extra)').findByText('Balance after this payment $30.00')).toBeInTheDocument()
+    expect(row('Car loan (extra)').queryByText(/Payment capped/)).not.toBeInTheDocument()
+    expect(queryClient.getQueryState(billsKey)?.isInvalidated).toBe(true)
+  })
+
+  it('figures follow the API after paying a capped line', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [{ ...card, status: 'submitted' }] } }, [], { 60: 5000 })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Card paydown')
+    await user.click(row('Card paydown').getByRole('button', { name: 'Mark Card paydown paid' }))
+    await waitFor(() => expect(api.loans.balances[60]).toBe(0))
+    expect(await row('Card paydown').findByText('Payment capped at $50.00 (the remaining balance)')).toBeInTheDocument()
+    expect(row('Card paydown').getByText('Balance after this payment $0.00')).toBeInTheDocument()
+  })
+
+  it('editing the amount of a paid installment line shows the API’s 409 in the amount alert', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [{ ...loan, status: 'submitted' }] } }, [], { 50: 420000 })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Car loan')
+    await user.click(row('Car loan').getByRole('button', { name: 'Mark Car loan paid' }))
+    await waitFor(() => expect(api.loans.balances[50]).toBe(408000))
+
+    await user.click(row('Car loan').getByRole('button', { name: 'Edit amount for Car loan' }))
+    await user.clear(screen.getByLabelText('Amount this month'))
+    await user.type(screen.getByLabelText('Amount this month'), '130')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not save the amount for Car loan: step the line back from paid before changing its amount',
+    )
+    expect(api.months['2026-12'].lines[0].amountCents).toBe(12000)
+    expect(api.loans.balances[50]).toBe(408000)
+  })
+})

@@ -33,7 +33,8 @@
       (is (= 201 (:status resp)))
       (is (int? (:id b)))
       (is (= {:name "Rent" :amountCents 150000 :kind "monthly" :dueDay 1 :dueMonth nil
-              :half "first" :payLink nil :countsTowardLeftover true :active true}
+              :half "first" :payLink nil :countsTowardLeftover true
+              :remainingBalanceCents nil :endDate nil :active true}
              (dissoc b :id)))
       (is (m/validate bills/Bill b) "response matches the Bill schema")
       (testing "the stored bill is what GET returns"
@@ -42,7 +43,7 @@
       (let [b (create! sys (assoc insurance :half "first" :countsTowardLeftover false))]
         (is (= {:name "Car insurance" :amountCents 90000 :kind "annual" :dueDay 15 :dueMonth 3
                 :half "first" :payLink "https://insurer.example.com/pay"
-                :countsTowardLeftover false :active true}
+                :countsTowardLeftover false :remainingBalanceCents nil :endDate nil :active true}
                (dissoc b :id)))))
     (testing "empty payLink is stored as null; name is trimmed"
       (let [b (create! sys (assoc rent :name "  Water  " :payLink ""))]
@@ -73,7 +74,7 @@
    ["amountCents whole decimal" (assoc rent :amountCents 5.0)       "amountCents"]
    ["amountCents negative"      (assoc rent :amountCents -1)        "amountCents"]
    ["kind missing"              (dissoc rent :kind)                 "kind"]
-   ["kind installment"          (assoc rent :kind "installment")    "kind"]
+   ["installment no balance"    (assoc rent :kind "installment" :endDate "2027-03-10") "remainingBalanceCents"]
    ["kind unknown"              (assoc rent :kind "weekly")         "kind"]
    ["dueDay missing"            (dissoc rent :dueDay)               "dueDay"]
    ["dueDay 0"                  (assoc rent :dueDay 0)              "dueDay"]
@@ -169,7 +170,7 @@
       (is (= 200 (:status resp)))
       (is (= {:id (:id b) :name "Rent" :amountCents 160000 :kind "monthly" :dueDay 28
               :dueMonth nil :half "first" :payLink "http://landlord.example.com"
-              :countsTowardLeftover true :active true}
+              :countsTowardLeftover true :remainingBalanceCents nil :endDate nil :active true}
              (:json resp))
           "half stays first though dueDay 28 would default to second")
       (is (= (:json resp) (:json (http-get sys path))) "the update was stored")
@@ -260,7 +261,99 @@
           migrations (ragtime-jdbc/load-resources "migrations")
           index      (ragtime/into-index migrations)]
       (is (= 1 (:n (db/table-exists ds {:name "bills"}))))
-      ;; 003-budget-months comes after 002-bills; roll both back.
-      (ragtime/rollback-last store index 2)
+      ;; 003-budget-months and 004-installment-loans come after 002-bills; roll
+      ;; all three back.
+      (ragtime/rollback-last store index 3)
       (is (= 0 (:n (db/table-exists ds {:name "bills"}))) "down drops bills")
       (is (= 1 (:n (db/table-exists ds {:name "meta"}))) "and nothing else"))))
+
+;; --- installment bills ----------------------------------------------------------
+
+(def car-loan
+  {:name "Car loan" :amountCents 12000 :kind "installment" :dueDay 10
+   :remainingBalanceCents 420000 :endDate "2027-03-10"
+   :payLink "https://lender.example.com/pay"})
+
+(deftest installment-round-trip
+  (with-system [sys (ts/temp-db-path)]
+    (let [resp (http-post sys "/api/bills" car-loan)
+          b    (:json resp)
+          path (str "/api/bills/" (:id b))]
+      (testing "create: 201 with the balance and end date, half defaulted from dueDay"
+        (is (= 201 (:status resp)))
+        (is (m/validate bills/Bill b))
+        (is (= {:name "Car loan" :amountCents 12000 :kind "installment" :dueDay 10 :dueMonth nil
+                :half "first" :payLink "https://lender.example.com/pay" :countsTowardLeftover true
+                :remainingBalanceCents 420000 :endDate "2027-03-10" :active true}
+               (dissoc b :id))))
+      (testing "get and list return the same bill"
+        (is (= b (:json (http-get sys path))))
+        (is (= [b] (get-in (http-get sys "/api/bills") [:json :bills]))))
+      (testing "update replaces the balance and end date"
+        (let [r (http-put sys path (assoc car-loan :half "second" :remainingBalanceCents 0
+                                          :endDate "2028-02-29" :countsTowardLeftover false))]
+          (is (= 200 (:status r)))
+          (is (= {:remainingBalanceCents 0 :endDate "2028-02-29" :half "second" :countsTowardLeftover false}
+                 (select-keys (:json r) [:remainingBalanceCents :endDate :half :countsTowardLeftover])))
+          (is (= (:json r) (:json (http-get sys path))))))
+      (testing "archive, unarchive and history carry both fields"
+        (let [archived (:json (http-post sys (str path "/archive")))]
+          (is (m/validate bills/Bill archived))
+          (is (= [0 "2028-02-29"] ((juxt :remainingBalanceCents :endDate) archived))))
+        (let [unarchived (:json (http-post sys (str path "/unarchive")))]
+          (is (= [0 "2028-02-29"] ((juxt :remainingBalanceCents :endDate) unarchived))))
+        (let [h (:json (http-get sys (str path "/history")))]
+          (is (m/validate bills/BillHistory h))
+          (is (= [0 "2028-02-29"] ((juxt :remainingBalanceCents :endDate) (:bill h))))))
+      (testing "an installment bill can become monthly again (both fields null)"
+        (let [r (http-put sys path (-> car-loan (assoc :kind "monthly" :half "first"
+                                                       :remainingBalanceCents nil :endDate nil)))]
+          (is (= 200 (:status r)))
+          (is (= [nil nil] ((juxt :remainingBalanceCents :endDate) (:json r)))))))))
+
+(deftest monthly-and-annual-carry-null-installment-fields
+  (with-system [sys (ts/temp-db-path)]
+    (let [m (create! sys rent)
+          a (create! sys insurance)]
+      (doseq [b [m a]]
+        (is (= [nil nil] ((juxt :remainingBalanceCents :endDate) b)))
+        (is (= [nil nil] ((juxt :remainingBalanceCents :endDate)
+                          (get-in (http-get sys (str "/api/bills/" (:id b) "/history")) [:json :bill]))))))
+    (testing "explicit nulls are fine too"
+      (is (= 201 (:status (http-post sys "/api/bills" (assoc rent :remainingBalanceCents nil :endDate nil))))))))
+
+(def installment-invalid-cases
+  "[description body field-that-must-start-the-message]"
+  [["balance missing"        (dissoc car-loan :remainingBalanceCents)         "remainingBalanceCents"]
+   ["balance null"           (assoc car-loan :remainingBalanceCents nil)      "remainingBalanceCents"]
+   ["balance negative"       (assoc car-loan :remainingBalanceCents -1)       "remainingBalanceCents"]
+   ["balance decimal"        (assoc car-loan :remainingBalanceCents 10.5)     "remainingBalanceCents"]
+   ["balance string"         (assoc car-loan :remainingBalanceCents "100")    "remainingBalanceCents"]
+   ["end date missing"       (dissoc car-loan :endDate)                       "endDate"]
+   ["end date null"          (assoc car-loan :endDate nil)                    "endDate"]
+   ["end date Feb 30"        (assoc car-loan :endDate "2027-02-30")           "endDate"]
+   ["end date not a date"    (assoc car-loan :endDate "next March")           "endDate"]
+   ["end date not a string"  (assoc car-loan :endDate 20270310)               "endDate"]
+   ["installment dueMonth"   (assoc car-loan :dueMonth 3)                     "dueMonth"]
+   ["monthly with balance"   (assoc rent :remainingBalanceCents 100)          "remainingBalanceCents"]
+   ["monthly with end date"  (assoc rent :endDate "2027-03-10")               "endDate"]
+   ["annual with balance"    (assoc insurance :remainingBalanceCents 0)       "remainingBalanceCents"]
+   ["annual with end date"   (assoc insurance :endDate "2027-03-10")          "endDate"]])
+
+(deftest installment-validation-returns-400
+  (with-system [sys (ts/temp-db-path)]
+    (let [b (create! sys car-loan)]
+      (doseq [[desc body field] installment-invalid-cases]
+        (testing (str "create: " desc)
+          (let [resp (http-post sys "/api/bills" body)]
+            (is (= 400 (:status resp)))
+            (is (json-error? resp))
+            (is (str/starts-with? (get-in resp [:json :error] "") (str field ":"))
+                (get-in resp [:json :error]))))
+        (testing (str "update: " desc)
+          (let [resp (http-put sys (str "/api/bills/" (:id b)) (assoc body :half "first"))]
+            (is (= 400 (:status resp)))
+            (is (str/starts-with? (get-in resp [:json :error] "") (str field ":"))
+                (get-in resp [:json :error])))))
+      (testing "nothing invalid was stored"
+        (is (= [b] (get-in (http-get sys "/api/bills?includeArchived=true") [:json :bills])))))))

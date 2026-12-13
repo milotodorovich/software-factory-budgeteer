@@ -45,8 +45,46 @@
     (is (= [] (month/copy-bills bills "2026-04")))
     (is (= [] (month/copy-bills bills "2026-02")))))
 
-(deftest installment-is-never-copied
-  (is (= [] (month/copy-bills [(bill {:kind "installment"})] "2026-12"))))
+(defn- loan-bill [overrides]
+  (bill (merge {:kind "installment" :name "Car loan" :amountCents 12000 :dueDay 31
+                :remainingBalanceCents 420000 :endDate "2027-03-10"}
+               overrides)))
+
+(deftest installment-is-copied-through-its-end-month
+  (let [active   (loan-bill {:id 1})
+        archived (loan-bill {:id 2 :name "Old loan" :active false})]
+    (testing "copied?"
+      (is (month/copied? "2026-12" active) "before the end month")
+      (is (month/copied? "2027-03" active) "in the end month")
+      (is (not (month/copied? "2027-04" active)) "after the end month")
+      (is (not (month/copied? "2027-03" archived)) "archived, never"))
+    (testing "copy-bills"
+      (is (= [1] (map :billId (month/copy-bills [active archived] "2027-01"))))
+      (is (= [1] (map :billId (month/copy-bills [active archived] "2027-03"))))
+      (is (= [] (month/copy-bills [active archived] "2027-04")))
+      (is (= [] (month/copy-bills [archived] "2026-12"))))
+    (testing "a balance of 0 does not by itself stop the copy"
+      (is (= [1] (map :billId (month/copy-bills [(loan-bill {:id 1 :remainingBalanceCents 0})] "2027-02"))))))
+  (testing "a December end date: copied in December, not in January"
+    (let [b (loan-bill {:endDate "2026-12-01"})]
+      (is (month/copied? "2026-12" b))
+      (is (not (month/copied? "2027-01" b))))))
+
+(deftest installment-line-is-built-like-a-monthly-line
+  (is (= {:billId 1 :name "Car loan" :amountCents 12000 :dueDay 28 :half "first"
+          :payLink "https://lender.example.com" :countsTowardLeftover false :status "due"}
+         (first (month/copy-bills [(loan-bill {:id 1 :payLink "https://lender.example.com"
+                                               :countsTowardLeftover false})]
+                                  "2027-02")))
+      "default amount, due day capped at the month's last day, half, pay link, flag, status due"))
+
+(deftest totals-ignore-installment-figures
+  (testing "half totals use each line's amountCents, whatever its capped payment"
+    (let [line {:id 1 :billId 1 :amountCents 12000 :countsTowardLeftover true :half "first"
+                :dueDay 1 :name "Car loan"
+                :installment {:paymentCents 5000 :balanceAfterCents 0 :capped true}}]
+      (is (= {:billsCents 12000 :countedCents 12000 :incomeCents 20000 :leftoverCents 8000}
+             (month/half-totals [line] [{:amountCents 20000}]))))))
 
 (deftest every-field-is-copied
   (let [b    (bill {:id 9 :name "Phone" :amountCents 4599 :dueDay 20 :half "second"
@@ -174,11 +212,28 @@
              :created_at "t" :updated_at "t"}
         line (month/row->line row)]
     (is (= {:id 3 :billId 7 :name "Rent" :amountCents 150000 :dueDay 1 :half "first"
-            :payLink nil :countsTowardLeftover false :status "due"}
+            :payLink nil :countsTowardLeftover false :status "due" :installment nil}
            line))
     (is (= {:budget_month_id 1 :bill_id 7 :name "Rent" :amount_cents 150000 :due_day 1
             :half "first" :pay_link nil :counts_toward_leftover 0 :status "due"}
            (month/line->row 1 line))))
+  (testing "a row joined with an installment bill carries the installment figures"
+    (let [row {:id 4 :budget_month_id 1 :bill_id 8 :name "Car loan" :amount_cents 12000
+               :due_day 10 :half "first" :pay_link nil :counts_toward_leftover 1
+               :status "due" :bill_kind "installment" :bill_remaining_balance_cents 5000
+               :balance_applied_cents nil :balance_after_cents nil}]
+      (is (= {:paymentCents 5000 :balanceAfterCents 0 :capped true}
+             (:installment (month/row->line row))))
+      (is (= {:paymentCents 12000 :balanceAfterCents 0 :capped false}
+             (:installment (month/row->line (assoc row :status "paid"
+                                                   :bill_remaining_balance_cents 0
+                                                   :balance_applied_cents 12000
+                                                   :balance_after_cents 0)))))
+      (is (nil? (:installment (month/row->line (assoc row :bill_kind "monthly"))))
+          "a monthly bill's line has none")
+      (is (nil? (:installment (month/row->line (assoc row :bill_id nil :bill_kind nil
+                                                      :bill_remaining_balance_cents nil))))
+          "a one-off line has none")))
   (let [row {:id 2 :budget_month_id 1 :half "second" :amount_cents 500 :label "Pay"}]
     (is (= {:id 2 :half "second" :amountCents 500 :label "Pay"} (month/row->income row)))
     (is (= {:budget_month_id 1 :half "second" :amount_cents 500 :label "Pay"}

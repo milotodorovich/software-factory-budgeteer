@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { formatCents, formatDue } from '@/lib/format'
+import { formatCents, formatDate, formatDue } from '@/lib/format'
 import { BillDialog } from './BillDialog'
 import { useBills, useSetBillActive } from './useBills'
 
@@ -42,11 +42,17 @@ function BillRow({ bill, onEdit }: { bill: Bill; onEdit: (bill: Bill) => void })
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{bill.name}</span>
+          {bill.kind === 'installment' && <Badge variant="outline">Installment</Badge>}
           {!bill.countsTowardLeftover && <Badge variant="outline">Not in leftover</Badge>}
           {archived && <Badge variant="secondary">Archived</Badge>}
         </div>
         <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
           <span>Due {formatDue(bill)}</span>
+          {bill.kind === 'installment' && bill.remainingBalanceCents !== null && bill.endDate !== null && (
+            <span data-slot="loan">
+              Balance {formatCents(bill.remainingBalanceCents)} · Ends {formatDate(bill.endDate)}
+            </span>
+          )}
           {bill.payLink && (
             <a
               href={bill.payLink}

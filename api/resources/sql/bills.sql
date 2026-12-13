@@ -15,9 +15,9 @@ SELECT * FROM bills WHERE id = :id;
 -- :name insert-bill! :<! :1
 -- :doc Inserts a bill (active) and returns the stored row.
 INSERT INTO bills (name, amount_cents, kind, due_day, due_month, half, pay_link,
-                   counts_toward_leftover)
+                   counts_toward_leftover, remaining_balance_cents, end_date)
 VALUES (:name, :amount_cents, :kind, :due_day, :due_month, :half, :pay_link,
-        :counts_toward_leftover)
+        :counts_toward_leftover, :remaining_balance_cents, :end_date)
 RETURNING *;
 
 -- :name update-bill! :<! :1
@@ -32,6 +32,8 @@ SET name = :name,
     half = :half,
     pay_link = :pay_link,
     counts_toward_leftover = :counts_toward_leftover,
+    remaining_balance_cents = :remaining_balance_cents,
+    end_date = :end_date,
     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = :id
 RETURNING *;
@@ -43,4 +45,16 @@ UPDATE bills
 SET active = :active,
     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = :id
+RETURNING *;
+
+-- :name update-bill-balance! :<! :1
+-- :doc Sets the remaining balance of installment bill :id to
+-- :remaining_balance_cents (computed by budgeteer.domain.loan) and returns the
+-- row, or nil if there is no such installment bill. Used only inside the
+-- transaction that changes a line's status, so the bill's balance and the
+-- line's stored applied amount change together.
+UPDATE bills
+SET remaining_balance_cents = :remaining_balance_cents,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = :id AND kind = 'installment'
 RETURNING *;

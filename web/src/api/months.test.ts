@@ -102,6 +102,7 @@ describe('months API functions', () => {
     const line = {
       id: 7, billId: 2, name: 'Card', amountCents: 12345, dueDay: 5, half: 'first',
       payLink: null, countsTowardLeftover: true, status: 'submitted',
+      installment: { paymentCents: 12345, balanceAfterCents: 87655, capped: false },
     }
     for (const patch of [{ status: 'submitted' as const }, { amountCents: 12345 }, { status: 'paid' as const, amountCents: 0 }]) {
       const fetchMock = stubFetch(jsonResponse(200, line))
@@ -122,7 +123,7 @@ describe('months API functions', () => {
 
   const oneOff = {
     id: 21, billId: null, name: 'Gift', amountCents: 2500, dueDay: 15, half: 'second',
-    payLink: null, countsTowardLeftover: true, status: 'due',
+    payLink: null, countsTowardLeftover: true, status: 'due', installment: null,
   }
 
   it('createOneOff POSTs the one-off to /api/months/:ym/lines', async () => {
