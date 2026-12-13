@@ -183,3 +183,53 @@
     (is (= {:id 2 :half "second" :amountCents 500 :label "Pay"} (month/row->income row)))
     (is (= {:budget_month_id 1 :half "second" :amount_cents 500 :label "Pay"}
            (month/income->row 1 (month/row->income row))))))
+
+;; --- pay run ----------------------------------------------------------------------
+
+(deftest next-status-at-every-step
+  (is (= "submitted" (month/next-status "due")))
+  (is (= "paid" (month/next-status "submitted")))
+  (is (nil? (month/next-status "paid")) "paid is the end")
+  (is (nil? (month/next-status "cleared")))
+  (is (nil? (month/next-status nil))))
+
+(deftest prev-status-at-every-step
+  (is (= "submitted" (month/prev-status "paid")))
+  (is (= "due" (month/prev-status "submitted")))
+  (is (nil? (month/prev-status "due")) "due is the start")
+  (is (nil? (month/prev-status "cleared")))
+  (is (nil? (month/prev-status nil))))
+
+(deftest statuses-are-in-pay-run-order
+  (is (= ["due" "submitted" "paid"] month/statuses))
+  (is (= (rest month/statuses) (map month/next-status (butlast month/statuses))))
+  (is (= (butlast month/statuses) (map month/prev-status (rest month/statuses)))))
+
+(deftest line-patch-to-row
+  (testing "status only: the amount is nil, so the stored amount is kept"
+    (is (= {:budget_month_id 4 :id 9 :status "submitted" :amount_cents nil}
+           (month/line-patch->row 4 9 {:status "submitted"}))))
+  (testing "amount only: the status is nil, so the stored status is kept"
+    (is (= {:budget_month_id 4 :id 9 :status nil :amount_cents 12345}
+           (month/line-patch->row 4 9 {:amountCents 12345}))))
+  (testing "both"
+    (is (= {:budget_month_id 4 :id 9 :status "paid" :amount_cents 0}
+           (month/line-patch->row 4 9 {:status "paid" :amountCents 0}))))
+  (testing "nothing else ever reaches the query"
+    (is (= #{:budget_month_id :id :status :amount_cents}
+           (set (keys (month/line-patch->row 4 9 {:status "due" :name "x" :half "second"})))))))
+
+(deftest half-totals-use-an-edited-line-amount
+  ;; Regression: an amount edited for this month feeds the unchanged totals
+  ;; function exactly like a copied amount.
+  (let [lines  [{:amountCents 150000 :countsTowardLeftover true}
+                {:amountCents 4599 :countsTowardLeftover true}
+                {:amountCents 20000 :countsTowardLeftover false}]
+        income [{:amountCents 250000}]
+        edited (assoc-in lines [1 :amountCents] 12345)]
+    (is (= {:billsCents 174599 :countedCents 154599 :incomeCents 250000 :leftoverCents 95401}
+           (month/half-totals lines income)))
+    (is (= {:billsCents 182345 :countedCents 162345 :incomeCents 250000 :leftoverCents 87655}
+           (month/half-totals edited income)))
+    (is (= {:billsCents 182345 :countedCents 162345 :incomeCents 250000 :leftoverCents 87655}
+           (month/month-totals (month/half-totals edited income) (month/half-totals [] []))))))

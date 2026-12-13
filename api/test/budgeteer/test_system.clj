@@ -45,7 +45,7 @@
 (def ^:private client (HttpClient/newHttpClient))
 
 (defn http-request
-  "Sends `method` (:get :post :put :delete) to a path on the running system. A
+  "Sends `method` (:get :post :put :patch :delete) to a path on the running system. A
   map or vector `body` is sent as JSON; a string is sent as-is (with a JSON
   content type), for malformed-body tests. Returns {:status :content-type :body :json}."
   [sys method path & [body]]
@@ -74,4 +74,5 @@
 
 (defn http-post [sys path & [body]] (http-request sys :post path body))
 (defn http-put [sys path & [body]] (http-request sys :put path body))
+(defn http-patch [sys path & [body]] (http-request sys :patch path body))
 (defn http-delete [sys path] (http-request sys :delete path))

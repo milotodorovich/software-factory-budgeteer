@@ -6,7 +6,11 @@ import {
   deleteIncome,
   getMonth,
   updateIncome,
+  updateLine,
+  type BillStatus,
+  type BudgetMonth,
   type IncomeInput,
+  type LinePatch,
 } from '@/api/months'
 
 export const monthQueryKey = (ym: string) => ['month', ym] as const
@@ -61,5 +65,66 @@ export function useDeleteIncome(ym: string) {
   return useMutation({
     mutationFn: (id: number) => deleteIncome(ym, id),
     onSuccess: refetch,
+  })
+}
+
+/** `month` with line `id`'s status set to `status` (a new object; halves and totals untouched). */
+function withLineStatus(month: BudgetMonth, id: number, status: BillStatus): BudgetMonth {
+  const half = (body: BudgetMonth['halves']['first']) => ({
+    ...body,
+    lines: body.lines.map((line) => (line.id === id ? { ...line, status } : line)),
+  })
+  return { ...month, halves: { first: half(month.halves.first), second: half(month.halves.second) } }
+}
+
+function findStatus(month: BudgetMonth | null | undefined, id: number): BillStatus | undefined {
+  if (!month) return undefined
+  return [...month.halves.first.lines, ...month.halves.second.lines].find((l) => l.id === id)?.status
+}
+
+const lineMutationKey = (ym: string) => ['month', ym, 'line'] as const
+
+/**
+ * Changes one line of budget month `ym` (PATCH /api/months/:ym/lines/:id).
+ *
+ * A status change is optimistic: the cached line shows the new status at once,
+ * goes back to its previous status if the API refuses, and the month is
+ * refetched when the request settles. An amount change is not optimistic (the
+ * web app does no money math): the month is refetched after the API answers,
+ * so the line, the totals and the leftover all come from the API.
+ *
+ * Changes to the same line run one after another (a mutation scope per line),
+ * so quick clicks reach the API in order. While several lines' status changes
+ * are in flight, only the last one to settle refetches, so a refetch never
+ * shows another line's pending change reverted.
+ */
+export function useUpdateLine(ym: string, id: number) {
+  const queryClient = useQueryClient()
+  const key = monthQueryKey(ym)
+  return useMutation({
+    mutationKey: lineMutationKey(ym),
+    scope: { id: `line-${ym}-${id}` },
+    mutationFn: (patch: LinePatch) => updateLine(ym, id, patch),
+    onMutate: async (patch) => {
+      if (patch.status === undefined) return { previous: undefined }
+      await queryClient.cancelQueries({ queryKey: key })
+      const month = queryClient.getQueryData<BudgetMonth | null>(key)
+      const previous = findStatus(month, id)
+      if (month) queryClient.setQueryData(key, withLineStatus(month, id, patch.status))
+      return { previous }
+    },
+    onError: (_error, _patch, context) => {
+      // Roll back only this line, so other lines' pending changes are kept.
+      const month = queryClient.getQueryData<BudgetMonth | null>(key)
+      if (month && context?.previous) queryClient.setQueryData(key, withLineStatus(month, id, context.previous))
+    },
+    onSettled: (_line, _error, patch) => {
+      // An amount save always refetches, and stays pending until the API's new
+      // totals are in the cache.
+      if (patch.amountCents !== undefined) return queryClient.invalidateQueries({ queryKey: key })
+      if (queryClient.isMutating({ mutationKey: lineMutationKey(ym) }) === 1) {
+        return queryClient.invalidateQueries({ queryKey: key })
+      }
+    },
   })
 }

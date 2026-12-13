@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { currentYm, isYm, nextYm, prevYm, shiftYm, ymLabel } from './month'
+import {
+  currentHalf,
+  currentYm,
+  halfProgress,
+  isYm,
+  nextStatus,
+  nextYm,
+  prevStatus,
+  prevYm,
+  progressLabel,
+  shiftYm,
+  ymLabel,
+} from './month'
 
 describe('month helpers', () => {
   it('isYm accepts YYYY-MM with month 01-12 only', () => {
@@ -24,5 +36,30 @@ describe('month helpers', () => {
   it('ymLabel names the month', () => {
     expect(ymLabel('2026-12')).toBe('December 2026')
     expect(ymLabel('2027-01')).toBe('January 2027')
+  })
+
+  it('currentHalf: the first half on days 1-15, the second from the 16th, by local date', () => {
+    expect(currentHalf(new Date(2026, 11, 1, 0, 0))).toBe('first')
+    expect(currentHalf(new Date(2026, 11, 15, 23, 59))).toBe('first')
+    expect(currentHalf(new Date(2026, 11, 16, 0, 0))).toBe('second')
+    expect(currentHalf(new Date(2026, 11, 31, 23, 59))).toBe('second')
+    expect(currentHalf(new Date(2027, 1, 28, 12, 0))).toBe('second')
+  })
+
+  it('halfProgress counts every line by status', () => {
+    expect(halfProgress([])).toEqual({ paid: 0, submitted: 0, total: 0 })
+    const lines = [{ status: 'paid' }, { status: 'due' }, { status: 'submitted' }, { status: 'paid' }, { status: 'submitted' }] as const
+    expect(halfProgress([...lines])).toEqual({ paid: 2, submitted: 2, total: 5 })
+    expect(progressLabel(halfProgress([...lines]))).toBe('2 of 5 paid, 2 submitted')
+    expect(progressLabel({ paid: 3, submitted: 2, total: 8 })).toBe('3 of 8 paid, 2 submitted')
+  })
+
+  it('nextStatus and prevStatus step through due, submitted, paid', () => {
+    expect(nextStatus('due')).toBe('submitted')
+    expect(nextStatus('submitted')).toBe('paid')
+    expect(nextStatus('paid')).toBeNull()
+    expect(prevStatus('paid')).toBe('submitted')
+    expect(prevStatus('submitted')).toBe('due')
+    expect(prevStatus('due')).toBeNull()
   })
 })
