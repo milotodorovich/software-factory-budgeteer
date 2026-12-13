@@ -1,21 +1,30 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installFakeBillsApi } from '@/test/fakeBillsApi'
+import { installFakeMonthsApi } from '@/test/fakeMonthsApi'
 import { jsonResponse, renderRoute } from '@/test/render'
 
 describe('Layout', () => {
-  it('renders the Budgeteer header around the home page', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, { status: 'ok', db: 'ok' })))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('renders the Budgeteer header around the Month screen', async () => {
+    installFakeMonthsApi()
 
     renderRoute('/')
 
     expect(screen.getByRole('banner')).toHaveTextContent('Budgeteer')
-    expect(await screen.findByText('API: OK')).toBeInTheDocument()
+    expect(await screen.findByText('No budget month for December 2026 yet.')).toBeInTheDocument()
   })
 
   it('keeps the header on an unknown client route', () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, { status: 'ok', db: 'ok' })))
+    installFakeMonthsApi()
 
     renderRoute('/anything/deep')
 
@@ -23,16 +32,36 @@ describe('Layout', () => {
     expect(screen.getByText('Page not found.')).toBeInTheDocument()
   })
 
-  it('has a Bills link in the header that opens the Bills screen', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, { status: 'ok', db: 'ok' })))
+  it('has Month, Bills and Status links in the header', async () => {
+    installFakeMonthsApi()
     renderRoute('/')
 
-    const link = within(screen.getByRole('banner')).getByRole('link', { name: 'Bills' })
-    expect(link).toHaveAttribute('href', '/bills')
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }))
+    expect(nav.getAllByRole('link').map((l) => l.textContent)).toEqual(['Month', 'Bills', 'Status'])
+    const month = nav.getByRole('link', { name: 'Month' })
+    expect(month).toHaveAttribute('href', '/')
+    expect(month).toHaveAttribute('aria-current', 'page')
+    expect(nav.getByRole('link', { name: 'Bills' })).toHaveAttribute('href', '/bills')
+    expect(nav.getByRole('link', { name: 'Status' })).toHaveAttribute('href', '/status')
 
     installFakeBillsApi([])
-    await userEvent.setup().click(link)
+    await userEvent.setup().click(nav.getByRole('link', { name: 'Bills' }))
     expect(await screen.findByRole('heading', { level: 1, name: 'Bills' })).toBeInTheDocument()
-    expect(link).toHaveAttribute('aria-current', 'page')
+    expect(nav.getByRole('link', { name: 'Bills' })).toHaveAttribute('aria-current', 'page')
+    expect(month).not.toHaveAttribute('aria-current')
+  })
+
+  it('marks Month as current on /months/:ym', () => {
+    installFakeMonthsApi()
+    renderRoute('/months/2026-03')
+    expect(within(screen.getByRole('banner')).getByRole('link', { name: 'Month' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('the Status link opens the API health page', async () => {
+    installFakeMonthsApi()
+    renderRoute('/')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, { status: 'ok', db: 'ok' })))
+    await userEvent.setup().click(within(screen.getByRole('banner')).getByRole('link', { name: 'Status' }))
+    expect(await screen.findByText('API: OK')).toBeInTheDocument()
   })
 })

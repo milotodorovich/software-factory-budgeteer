@@ -259,6 +259,7 @@
           migrations (ragtime-jdbc/load-resources "migrations")
           index      (ragtime/into-index migrations)]
       (is (= 1 (:n (db/table-exists ds {:name "bills"}))))
-      (ragtime/rollback-last store index 1)
+      ;; 003-budget-months comes after 002-bills; roll both back.
+      (ragtime/rollback-last store index 2)
       (is (= 0 (:n (db/table-exists ds {:name "bills"}))) "down drops bills")
       (is (= 1 (:n (db/table-exists ds {:name "meta"}))) "and nothing else"))))

@@ -20,7 +20,9 @@
 
 ;; --- normalising input ---------------------------------------------------------
 
-(defn- blank->nil [s]
+(defn blank->nil
+  "A trimmed string, or nil when `s` is nil, empty or only whitespace."
+  [s]
   (when-not (str/blank? s) (str/trim s)))
 
 (defn normalize

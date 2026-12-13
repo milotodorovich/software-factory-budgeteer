@@ -1,0 +1,185 @@
+(ns budgeteer.domain.month-test
+  "Unit tests for budgeteer.domain.month (pure, no database)."
+  (:require [budgeteer.domain.month :as month]
+            [clojure.test :refer [deftest is testing]]))
+
+(defn- bill [overrides]
+  (merge {:id 1 :name "Rent" :amountCents 150000 :kind "monthly" :dueDay 1 :dueMonth nil
+          :half "first" :payLink nil :countsTowardLeftover true :active true}
+         overrides))
+
+;; --- month arithmetic --------------------------------------------------------
+
+(deftest ym-validation
+  (doseq [ok ["2026-01" "2026-12" "1999-09" "2028-02"]]
+    (is (month/valid-ym? ok) ok))
+  (doseq [bad ["2026-13" "2026-00" "2026-1" "26-01" "2026/01" "2026-01-01" " 2026-01" "" nil 202601]]
+    (is (not (month/valid-ym? bad)) (pr-str bad))))
+
+(deftest prev-and-next-across-years
+  (is (= "2027-01" (month/next-ym "2026-12")))
+  (is (= "2026-12" (month/next-ym "2026-11")))
+  (is (= "2025-12" (month/prev-ym "2026-01")))
+  (is (= "2026-11" (month/prev-ym "2026-12"))))
+
+(deftest month-number-and-last-day
+  (is (= 3 (month/month-number "2026-03")))
+  (is (= 12 (month/month-number "2026-12")))
+  (is (= 30 (month/last-day "2027-04")))
+  (is (= 31 (month/last-day "2027-01")))
+  (is (= 28 (month/last-day "2027-02")))
+  (is (= 29 (month/last-day "2028-02"))))
+
+;; --- copy rules ----------------------------------------------------------------
+
+(deftest monthly-active-is-copied-archived-is-not
+  (let [lines (month/copy-bills [(bill {:id 1 :name "Rent"})
+                                 (bill {:id 2 :name "Old gym" :active false})]
+                                "2026-12")]
+    (is (= [1] (map :billId lines)))))
+
+(deftest annual-is-copied-in-its-month-only
+  (let [bills [(bill {:id 1 :kind "annual" :dueMonth 3 :dueDay 15 :name "Insurance"})
+               (bill {:id 2 :kind "annual" :dueMonth 3 :dueDay 15 :name "Archived annual" :active false})]]
+    (is (= [1] (map :billId (month/copy-bills bills "2026-03"))))
+    (is (= [] (month/copy-bills bills "2026-04")))
+    (is (= [] (month/copy-bills bills "2026-02")))))
+
+(deftest installment-is-never-copied
+  (is (= [] (month/copy-bills [(bill {:kind "installment"})] "2026-12"))))
+
+(deftest every-field-is-copied
+  (let [b    (bill {:id 9 :name "Phone" :amountCents 4599 :dueDay 20 :half "second"
+                    :payLink "https://phone.example.com" :countsTowardLeftover false})
+        line (first (month/copy-bills [b] "2026-12"))]
+    (is (= {:billId 9 :name "Phone" :amountCents 4599 :dueDay 20 :half "second"
+            :payLink "https://phone.example.com" :countsTowardLeftover false :status "due"}
+           line))))
+
+(deftest half-is-kept-as-stored
+  (is (= "first" (:half (first (month/copy-bills [(bill {:dueDay 28 :half "first"})] "2026-12")))))
+  (is (= "second" (:half (first (month/copy-bills [(bill {:dueDay 3 :half "second"})] "2026-12"))))))
+
+(deftest due-day-is-capped-at-the-last-day
+  (testing "31st in April becomes 30"
+    (is (= 30 (:dueDay (first (month/copy-bills [(bill {:dueDay 31 :half "second"})] "2027-04"))))))
+  (testing "31st in a 31-day month stays"
+    (is (= 31 (:dueDay (first (month/copy-bills [(bill {:dueDay 31 :half "second"})] "2027-05"))))))
+  (testing "annual Feb 29: 28 in a non-leap year, 29 in a leap year"
+    (let [feb29 (bill {:kind "annual" :dueMonth 2 :dueDay 29 :half "second"})]
+      (is (= 28 (:dueDay (first (month/copy-bills [feb29] "2027-02")))))
+      (is (= 29 (:dueDay (first (month/copy-bills [feb29] "2028-02"))))))))
+
+(deftest no-bills-gives-no-lines
+  (is (= [] (month/copy-bills [] "2026-12")))
+  (is (= [] (month/copy-bills nil "2026-12"))))
+
+;; --- prefill ---------------------------------------------------------------------
+
+(deftest source-month-is-the-most-recent-earlier
+  (is (= "2026-11" (month/source-month ["2026-09" "2026-11" "2026-10"] "2026-12")))
+  (is (= "2025-12" (month/source-month ["2025-12" "2026-02"] "2026-01")) "across a year")
+  (testing "nothing when there is no earlier month"
+    (is (nil? (month/source-month [] "2026-12")))
+    (is (nil? (month/source-month nil "2026-12"))))
+  (testing "later months are ignored"
+    (is (nil? (month/source-month ["2026-11"] "2026-10")))
+    (is (= "2026-09" (month/source-month ["2026-11" "2026-09"] "2026-10"))))
+  (testing "the month itself does not count"
+    (is (nil? (month/source-month ["2026-10"] "2026-10")))))
+
+(deftest prefill-keeps-each-entry-in-its-half
+  (let [entries [{:id 5 :half "second" :amountCents 250000 :label "Paycheck 15th"}
+                 {:id 2 :half "first" :amountCents 240000 :label nil}
+                 {:id 7 :half "first" :amountCents 1000 :label "Side job"}]]
+    (is (= [{:half "first" :amountCents 240000 :label nil}
+            {:half "second" :amountCents 250000 :label "Paycheck 15th"}
+            {:half "first" :amountCents 1000 :label "Side job"}]
+           (month/prefill-income entries)))
+    (is (= [] (month/prefill-income nil)) "nothing when there is no source month")))
+
+(deftest income-label-normalization
+  (is (= "Paycheck" (:label (month/normalize-income {:half "first" :amountCents 1 :label "  Paycheck "}))))
+  (is (nil? (:label (month/normalize-income {:half "first" :amountCents 1 :label "   "}))))
+  (is (nil? (:label (month/normalize-income {:half "first" :amountCents 1 :label ""}))))
+  (is (nil? (:label (month/normalize-income {:half "first" :amountCents 1}))))
+  (is (contains? (month/normalize-income {:amountCents 1}) :label)))
+
+;; --- totals ----------------------------------------------------------------------
+
+(deftest half-totals-exclude-not-counted-lines
+  (let [lines  [{:amountCents 150000 :countsTowardLeftover true}
+                {:amountCents 4599 :countsTowardLeftover false}
+                {:amountCents 1 :countsTowardLeftover true}]
+        income [{:amountCents 200000} {:amountCents 50}]]
+    (is (= {:billsCents 154600 :countedCents 150001 :incomeCents 200050 :leftoverCents 50049}
+           (month/half-totals lines income)))))
+
+(deftest negative-leftover
+  (is (= {:billsCents 5000 :countedCents 5000 :incomeCents 1000 :leftoverCents -4000}
+         (month/half-totals [{:amountCents 5000 :countsTowardLeftover true}] [{:amountCents 1000}]))))
+
+(deftest empty-halves-give-zeros
+  (is (= {:billsCents 0 :countedCents 0 :incomeCents 0 :leftoverCents 0}
+         (month/half-totals [] [])))
+  (is (= {:billsCents 0 :countedCents 0 :incomeCents 0 :leftoverCents 0}
+         (month/month-totals (month/half-totals [] []) (month/half-totals [] [])))))
+
+(deftest month-totals-are-the-sum-of-the-halves
+  (let [a {:billsCents 100 :countedCents 60 :incomeCents 1000 :leftoverCents 940}
+        b {:billsCents 7 :countedCents 7 :incomeCents 0 :leftoverCents -7}]
+    (is (= {:billsCents 107 :countedCents 67 :incomeCents 1000 :leftoverCents 933}
+           (month/month-totals a b)))))
+
+(deftest totals-are-integers
+  (let [t (month/half-totals [{:amountCents 1999 :countsTowardLeftover true}] [{:amountCents 3}])]
+    (is (every? int? (vals t)))))
+
+;; --- order and body ---------------------------------------------------------------
+
+(deftest line-order
+  (let [lines [{:id 1 :dueDay 15 :name "b"}
+               {:id 2 :dueDay 10 :name "Zed"}
+               {:id 3 :dueDay 3 :name "x"}
+               {:id 4 :dueDay 10 :name "apple"}
+               {:id 5 :dueDay 15 :name "B"}
+               {:id 6 :dueDay 15 :name "a"}]]
+    (is (= [3 4 2 6 1 5] (map :id (month/sort-lines lines))))))
+
+(deftest month-body-groups-by-half
+  (let [lines  [{:id 1 :billId 1 :name "Phone" :amountCents 4000 :dueDay 20 :half "second"
+                 :payLink nil :countsTowardLeftover true :status "due"}
+                {:id 2 :billId 2 :name "Rent" :amountCents 100000 :dueDay 1 :half "first"
+                 :payLink nil :countsTowardLeftover true :status "due"}
+                {:id 3 :billId 3 :name "Savings" :amountCents 20000 :dueDay 1 :half "first"
+                 :payLink nil :countsTowardLeftover false :status "due"}]
+        income [{:id 9 :half "first" :amountCents 50000 :label nil}
+                {:id 4 :half "first" :amountCents 60000 :label "Pay"}
+                {:id 5 :half "second" :amountCents 10000 :label nil}]
+        body   (month/month-body "2026-12" lines income)]
+    (is (= "2026-12" (:month body)))
+    (is (= [2 3] (map :id (get-in body [:halves :first :lines]))))
+    (is (= [1] (map :id (get-in body [:halves :second :lines]))))
+    (is (= [4 9] (map :id (get-in body [:halves :first :income]))) "income by id")
+    (is (= {:billsCents 120000 :countedCents 100000 :incomeCents 110000 :leftoverCents 10000}
+           (get-in body [:halves :first :totals])))
+    (is (= {:billsCents 4000 :countedCents 4000 :incomeCents 10000 :leftoverCents 6000}
+           (get-in body [:halves :second :totals])))
+    (is (= {:billsCents 124000 :countedCents 104000 :incomeCents 120000 :leftoverCents 16000}
+           (:totals body)))))
+
+(deftest row-mapping
+  (let [row {:id 3 :budget_month_id 1 :bill_id 7 :name "Rent" :amount_cents 150000 :due_day 1
+             :half "first" :pay_link nil :counts_toward_leftover 0 :status "due"
+             :created_at "t" :updated_at "t"}
+        line (month/row->line row)]
+    (is (= {:id 3 :billId 7 :name "Rent" :amountCents 150000 :dueDay 1 :half "first"
+            :payLink nil :countsTowardLeftover false :status "due"}
+           line))
+    (is (= {:budget_month_id 1 :bill_id 7 :name "Rent" :amount_cents 150000 :due_day 1
+            :half "first" :pay_link nil :counts_toward_leftover 0 :status "due"}
+           (month/line->row 1 line))))
+  (let [row {:id 2 :budget_month_id 1 :half "second" :amount_cents 500 :label "Pay"}]
+    (is (= {:id 2 :half "second" :amountCents 500 :label "Pay"} (month/row->income row)))
+    (is (= {:budget_month_id 1 :half "second" :amount_cents 500 :label "Pay"}
+           (month/income->row 1 (month/row->income row))))))
