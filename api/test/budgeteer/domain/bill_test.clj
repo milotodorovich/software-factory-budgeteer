@@ -188,3 +188,22 @@
             :half "first" :pay_link nil :counts_toward_leftover 1
             :remaining_balance_cents 420000 :end_date "2027-03-10"}
            (bill/bill->row b)))))
+
+;; --- 0012: zero amounts ---------------------------------------------------------
+
+(deftest zero-amounts-are-valid
+  (testing "a $0.00 bill of every kind passes, prepared as on create and update"
+    (doseq [b [(assoc monthly :amountCents 0)
+               (assoc annual :amountCents 0)
+               (assoc installment :amountCents 0)
+               (assoc installment :amountCents 0 :remainingBalanceCents 0)]]
+      (is (nil? (bill/validate (bill/prepare-create b))) (:kind b))
+      (is (nil? (bill/validate (bill/prepare-update b))) (:kind b))
+      (is (= 0 (:amountCents (bill/prepare-create b))) "0 is kept, not defaulted")))
+  (testing "0 survives the round trip to a row and back"
+    (is (= 0 (:amount_cents (bill/bill->row (assoc monthly :amountCents 0)))))
+    (is (= 0 (:amountCents (bill/row->bill (assoc (bill/bill->row (assoc monthly :amountCents 0)) :id 1 :active 1)))))))
+
+(deftest negative-amounts-are-still-rejected
+  (is (= "amountCents" (error-field (assoc monthly :amountCents -1))))
+  (is (= "remainingBalanceCents" (error-field (assoc installment :remainingBalanceCents -1)))))

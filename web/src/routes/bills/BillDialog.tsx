@@ -145,7 +145,6 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
           value={values.amount}
           onChange={(e) => set('amount', e.target.value)}
           inputMode="decimal"
-          placeholder="0.00"
           autoComplete="off"
           {...invalidProps('amount')}
         />
@@ -191,7 +190,6 @@ function BillForm({ bill, onSaved }: { bill?: Bill; onSaved: () => void }) {
               value={values.remainingBalance}
               onChange={(e) => set('remainingBalance', e.target.value)}
               inputMode="decimal"
-              placeholder="0.00"
               autoComplete="off"
               {...invalidProps('remainingBalance')}
             />

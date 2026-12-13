@@ -980,3 +980,129 @@
         (is (= (apply disj lines-before line-cols) (columns "budget_lines")))
         (is (= 1 (count (db.history/all-lines ds))) "the line is still there")
         (is (= 1 (count (db.bills/list-bills ds {:include-archived 1}))) "and the bill")))))
+
+;; --- 0012: zero amounts -------------------------------------------------------------
+
+(deftest a-line-amount-can-go-to-zero-and-back
+  (with-system [sys (ts/temp-db-path)]
+    (let [before  (pay-run-fixture! sys)
+          card    (line-named before "Card")
+          path    (line-path "2026-12" (:id card))
+          first-t (fn [body] (get-in body [:halves :first :totals]))]
+      (is (= {:billsCents 174599 :countedCents 154599 :incomeCents 250000 :leftoverCents 95401}
+             (first-t before)))
+      (testing "PATCH {amountCents 0} is 200 with 0, nothing else changed"
+        (let [r (http-patch sys path {:amountCents 0})]
+          (is (= 200 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= (assoc card :amountCents 0) (:json r)))))
+      (testing "GET shows 0; billsCents and countedCents drop by 4599, leftover rises by 4599"
+        (let [after (month-body sys "2026-12")]
+          (is (= 0 (:amountCents (line-named after "Card"))))
+          (is (= {:billsCents 170000 :countedCents 150000 :incomeCents 250000 :leftoverCents 100000}
+                 (first-t after)))
+          (is (= (- (get-in before [:totals :leftoverCents]) -4599) (get-in after [:totals :leftoverCents])))))
+      (testing "PATCH back to 4599 restores the totals"
+        (let [r (http-patch sys path {:amountCents 4599})]
+          (is (= 200 (:status r)))
+          (is (= card (:json r))))
+        (let [after (month-body sys "2026-12")]
+          (is (= (first-t before) (first-t after)))
+          (is (= (:totals before) (:totals after)))))
+      (testing "a line not counted toward leftover: billsCents only"
+        (let [savings (line-named before "Savings")]
+          (is (= 0 (get-in (http-patch sys (line-path "2026-12" (:id savings)) {:amountCents 0})
+                           [:json :amountCents])))
+          (is (= {:billsCents 154599 :countedCents 154599 :incomeCents 250000 :leftoverCents 95401}
+                 (first-t (month-body sys "2026-12")))))))))
+
+(deftest a-zero-bill-is-copied-as-a-due-zero-line
+  (with-system [sys (ts/temp-db-path)]
+    (create-bill! sys rent)
+    (create-bill! sys (assoc rent :name "Paused sub" :amountCents 0 :dueDay 5))
+    (let [body (create-month! sys "2026-12")
+          line (line-named body "Paused sub")]
+      (is (m/validate months/MonthBody body))
+      (is (= [0 "due"] ((juxt :amountCents :status) line)))
+      (is (= {:billsCents 150000 :countedCents 150000 :incomeCents 0 :leftoverCents -150000}
+             (get-in body [:halves :first :totals]))))))
+
+(deftest a-zero-line-steps-through-the-pay-run-like-any-other
+  (with-system [sys (ts/temp-db-path)]
+    (create-bill! sys rent)
+    (create-bill! sys (assoc rent :name "Paused sub" :amountCents 0 :dueDay 5))
+    (create-month! sys "2026-12")
+    (add-income! sys "2026-12" {:half "first" :amountCents 200000})
+    (let [before (month-body sys "2026-12")
+          line   (line-named before "Paused sub")
+          path   (line-path "2026-12" (:id line))]
+      (doseq [status ["submitted" "paid" "submitted" "due" "paid" "due"]]
+        (let [r (http-patch sys path {:status status})]
+          (is (= 200 (:status r)) status)
+          (is (= (assoc line :status status) (:json r)) status)
+          (let [after (month-body sys "2026-12")]
+            (is (= status (:status (line-named after "Paused sub"))))
+            (is (= (:totals before) (:totals after)) "adds $0 at every status")))))))
+
+(deftest one-offs-and-income-accept-zero
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)]
+      (testing "POST one-off at 0: 201 with 0, due, totals unchanged"
+        (let [r (http-post sys (lines-path "2026-12") {:half "first" :name "Free trial" :amountCents 0})]
+          (is (= 201 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= [0 "due"] ((juxt :amountCents :status) (:json r))))
+          (is (= (:totals before) (:totals (month-body sys "2026-12"))))))
+      (testing "PUT one-off to 0: 200 with 0"
+        (let [gift (add-one-off! sys "2026-12" {:half "second" :name "Gift" :amountCents 2500})
+              r    (http-put sys (line-path "2026-12" (:id gift)) {:name "Gift" :amountCents 0})]
+          (is (= 200 (:status r)))
+          (is (= 0 (get-in r [:json :amountCents])))
+          (is (= (:totals before) (:totals (month-body sys "2026-12"))))))
+      (testing "POST and PUT income at 0"
+        (let [r (http-post sys "/api/months/2026-12/income" {:half "second" :amountCents 0 :label "Bonus"})]
+          (is (= 201 (:status r)))
+          (is (m/validate months/Income (:json r)))
+          (is (= 0 (get-in r [:json :amountCents]))))
+        (let [paycheck (first (get-in before [:halves :first :income]))
+              r        (http-put sys (str "/api/months/2026-12/income/" (:id paycheck)) {:amountCents 0})]
+          (is (= 200 (:status r)))
+          (is (= 0 (get-in r [:json :amountCents])))
+          (is (= {:billsCents 174599 :countedCents 154599 :incomeCents 0 :leftoverCents -154599}
+                 (get-in (month-body sys "2026-12") [:halves :first :totals]))))))))
+
+(deftest an-installment-line-at-zero
+  (with-system [sys (ts/temp-db-path)]
+    (let [{:keys [loan month]} (loan-fixture! sys 420000)
+          line (line-named month "Car loan")
+          path (line-path "2027-01" (:id line))]
+      (testing "an unpaid installment line can be set to 0: payment 0, not capped"
+        (let [r (http-patch sys path {:amountCents 0})]
+          (is (= 200 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= 0 (get-in r [:json :amountCents])))
+          (is (= {:paymentCents 0 :balanceAfterCents 420000 :capped false} (get-in r [:json :installment])))))
+      (testing "paying it takes nothing off the balance; stepping back restores nothing"
+        (is (= 200 (:status (http-patch sys path {:status "paid"}))))
+        (is (= 420000 (bill-balance sys (:id loan))))
+        (is (= 200 (:status (http-patch sys path {:status "due"}))))
+        (is (= 420000 (bill-balance sys (:id loan)))))
+      (testing "and back to its amount"
+        (is (= 12000 (get-in (http-patch sys path {:amountCents 12000}) [:json :amountCents])))
+        (is (= {:paymentCents 12000 :balanceAfterCents 408000 :capped false}
+               (:installment (line-named (month-body sys "2027-01") "Car loan"))))))))
+
+(deftest negative-amounts-are-still-400-everywhere
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          card   (line-named before "Card")
+          gift   (add-one-off! sys "2026-12" {:half "second" :name "Gift" :amountCents 2500})
+          income (first (get-in before [:halves :first :income]))]
+      (doseq [[label resp] [["PATCH line" (http-patch sys (line-path "2026-12" (:id card)) {:amountCents -1})]
+                            ["POST one-off" (http-post sys (lines-path "2026-12") {:half "first" :name "X" :amountCents -1})]
+                            ["PUT one-off" (http-put sys (line-path "2026-12" (:id gift)) {:name "Gift" :amountCents -1})]
+                            ["POST income" (http-post sys "/api/months/2026-12/income" {:half "first" :amountCents -1})]
+                            ["PUT income" (http-put sys (str "/api/months/2026-12/income/" (:id income)) {:amountCents -1})]]]
+        (is (= 400 (:status resp)) label)
+        (is (json-error? resp) label))
+      (is (= 4599 (:amountCents (line-named (month-body sys "2026-12") "Card")))))))

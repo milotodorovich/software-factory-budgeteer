@@ -63,13 +63,23 @@ export function formatDate(iso: string): string {
 const DOLLARS = /^\$?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/
 
 /**
+ * Zero typed without a whole part or without decimals: ".00", ".0", "$.00",
+ * "0.", "$0.". Only zero: ".5" and "1." stay errors, since those are more
+ * likely a slip than a deliberate amount.
+ */
+const ZERO = /^\$?(?:0*\.0{1,2}|0+\.)$/
+
+/**
  * Parses a non-negative dollar amount with at most two decimal places into
  * integer cents, working on the digits as text: "19.99" -> 1999, "0.1" -> 10,
- * "1,234.56" -> 123456, "$5" -> 500. Returns null for anything else ("-1",
- * "1.234", "abc", "", "1,23").
+ * "1,234.56" -> 123456, "$5" -> 500, and $0.00 however it is typed ("0",
+ * "0.00", "$0.00", ".00", "0.") -> 0. Returns null for anything else ("-1",
+ * "1.234", "abc", "", "1,23"). An empty field is null, never 0.
  */
 export function parseDollarsToCents(input: string): number | null {
-  const match = DOLLARS.exec(input.trim())
+  const text = input.trim()
+  if (ZERO.test(text)) return 0
+  const match = DOLLARS.exec(text)
   if (!match) return null
   const whole = match[1].replace(/,/g, '')
   const fraction = (match[2] ?? '').padEnd(2, '0')

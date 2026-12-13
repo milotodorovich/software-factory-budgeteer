@@ -440,3 +440,114 @@ describe('BillDialog', () => {
     })
   })
 })
+
+// 0012-zero-amounts: a $0.00 bill (a card with no balance, a paused subscription).
+describe('BillDialog zero amounts', () => {
+  it('the Amount field has no 0.00 placeholder, so an empty field never looks like $0.00', async () => {
+    const user = userEvent.setup()
+    installFakeBillsApi([makeBill({ id: 3, name: 'Card', amountCents: 4599 })])
+    renderRoute('/bills')
+
+    const add = await openAddDialog(user)
+    expect(field(add, 'Amount ($)')).toHaveValue('')
+    expect(field(add, 'Amount ($)')).not.toHaveAttribute('placeholder', expect.stringMatching(/0\.00/))
+    await user.click(within(add).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await user.click(await screen.findByRole('button', { name: 'Edit Card' }))
+    const edit = await screen.findByRole('dialog', { name: 'Edit bill' })
+    await user.clear(field(edit, 'Amount ($)'))
+    expect(field(edit, 'Amount ($)')).toHaveValue('')
+    expect(field(edit, 'Amount ($)')).not.toHaveAttribute('placeholder', expect.stringMatching(/0\.00/))
+  })
+
+  it.each(['0', '0.00', '$0.00', '.00', '0.'])(
+    'Add bill accepts %j as $0.00: sends amountCents 0, closes, and lists $0.00',
+    async (amount) => {
+      const user = userEvent.setup()
+      const api = installFakeBillsApi([])
+      renderRoute('/bills')
+      const dialog = await openAddDialog(user)
+
+      await user.type(field(dialog, 'Name'), 'Paused sub')
+      await user.type(field(dialog, 'Amount ($)'), amount)
+      await user.type(field(dialog, 'Due day'), '5')
+      await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(api.mutations).toHaveLength(1)
+      expect(api.mutations[0]).toMatchObject({ method: 'POST', url: '/api/bills', body: { name: 'Paused sub', amountCents: 0 } })
+      const first = await screen.findByRole('region', { name: 'First half' })
+      const item = within(first).getByText('Paused sub').closest('li')!
+      expect(within(item).getByText('$0.00')).toBeInTheDocument()
+    },
+  )
+
+  it('Edit shows 0.00 for a $0.00 bill; 12.34 then back to 0.00 saves each time', async () => {
+    const user = userEvent.setup()
+    const api = installFakeBillsApi([makeBill({ id: 7, name: 'Card', amountCents: 0, dueDay: 5 })])
+    renderRoute('/bills')
+    const first = await screen.findByRole('region', { name: 'First half' })
+    const item = () => within(within(first).getByText('Card').closest('li')!)
+    expect(item().getByText('$0.00')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Card' }))
+    let dialog = await screen.findByRole('dialog', { name: 'Edit bill' })
+    expect(field(dialog, 'Amount ($)')).toHaveValue('0.00')
+    await user.clear(field(dialog, 'Amount ($)'))
+    await user.type(field(dialog, 'Amount ($)'), '12.34')
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await item().findByText('$12.34')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Edit Card' }))
+    dialog = await screen.findByRole('dialog', { name: 'Edit bill' })
+    expect(field(dialog, 'Amount ($)')).toHaveValue('12.34')
+    await user.clear(field(dialog, 'Amount ($)'))
+    await user.type(field(dialog, 'Amount ($)'), '0.00')
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(await item().findByText('$0.00')).toBeInTheDocument()
+
+    expect(api.mutations.map((m) => [m.method, m.url, (m.body as { amountCents: number }).amountCents])).toEqual([
+      ['PUT', '/api/bills/7', 1234],
+      ['PUT', '/api/bills/7', 0],
+    ])
+  })
+
+  it('an Installment bill accepts $0.00 for Amount and Remaining balance; neither has a 0.00 placeholder', async () => {
+    const user = userEvent.setup()
+    const api = installFakeBillsApi([])
+    renderRoute('/bills')
+    const dialog = await openAddDialog(user)
+
+    await user.type(field(dialog, 'Name'), 'Paid-off card')
+    await user.type(field(dialog, 'Amount ($)'), '0.00')
+    await choose(user, dialog, 'Kind', 'Installment')
+    expect(field(dialog, 'Remaining balance ($)')).not.toHaveAttribute('placeholder', expect.stringMatching(/0\.00/))
+    await user.type(field(dialog, 'Remaining balance ($)'), '0')
+    fireEvent.change(field(dialog, 'End date'), { target: { value: '2027-03-10' } })
+    await user.type(field(dialog, 'Due day'), '10')
+    await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.mutations).toHaveLength(1)
+    expect(api.mutations[0].body).toMatchObject({ kind: 'installment', amountCents: 0, remainingBalanceCents: 0 })
+  })
+
+  it('a cleared Amount on edit is not $0.00: it shows Enter an amount. and sends nothing', async () => {
+    const user = userEvent.setup()
+    const api = installFakeBillsApi([makeBill({ id: 3, name: 'Card', amountCents: 4599 })])
+    renderRoute('/bills')
+    await user.click(await screen.findByRole('button', { name: 'Edit Card' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit bill' })
+
+    await user.clear(field(dialog, 'Amount ($)'))
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+
+    expect(field(dialog, 'Amount ($)')).toHaveAccessibleDescription('Enter an amount.')
+    expect(field(dialog, 'Amount ($)')).toHaveAttribute('aria-invalid', 'true')
+    expect(api.mutations).toEqual([])
+    expect(screen.getByRole('dialog', { name: 'Edit bill' })).toBeInTheDocument()
+  })
+})

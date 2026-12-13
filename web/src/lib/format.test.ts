@@ -69,7 +69,18 @@ describe('parseDollarsToCents', () => {
     expect(parseDollarsToCents(text)).toBe(cents)
   })
 
-  it.each(['-1', '-0.5', '1.234', 'abc', '', '   ', '1,23', '12,34.5', '1.', '.5', '1e3', '0x10', '1 000', '$', 'NaN'])(
+  // 0012: every unambiguous way to type zero is $0.00 (0 cents), not an error.
+  it.each(['0', '0.0', '0.00', '00.00', '$0', '$0.00', '.0', '.00', '$.00', '0.', '$0.', '  0.00  '])(
+    'zero spelling %j -> 0 cents',
+    (text) => {
+      expect(parseDollarsToCents(text)).toBe(0)
+    },
+  )
+
+  it.each([
+    '-1', '-0.5', '-0', '-0.00', '1.234', '0.000', '.000', '.', '$.', 'abc', '', '   ', '1,23', '12,34.5',
+    '0,00', '1.', '.5', '1e3', '0x10', '1 000', '$', 'NaN',
+  ])(
     'rejects %j',
     (text) => {
       expect(parseDollarsToCents(text)).toBeNull()

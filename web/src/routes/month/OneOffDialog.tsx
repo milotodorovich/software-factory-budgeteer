@@ -126,7 +126,6 @@ function OneOffForm({ ym, half, line, onDone }: { ym: string; half: Half; line?:
             value={values.amount}
             onChange={(e) => set('amount', e.target.value)}
             inputMode="decimal"
-            placeholder="0.00"
             autoComplete="off"
             {...invalidProps('amount')}
           />

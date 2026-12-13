@@ -1052,3 +1052,177 @@ describe('MonthPage installment lines', () => {
     expect(api.loans.balances[50]).toBe(408000)
   })
 })
+
+// 0012-zero-amounts: $0.00 is a real amount everywhere one is entered, and a
+// $0.00 line behaves exactly like any other line.
+describe('MonthPage zero amounts', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 9, 30))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function row(name: string) {
+    return within(screen.getByText(name).closest('li')!)
+  }
+
+  const noZeroPlaceholder = expect.stringMatching(/0\.00/)
+
+  it.each(['0', '0.00', '$0.00', '.00'])(
+    'the line amount editor saves %j as $0.00; totals drop, and editing back restores them',
+    async (typed) => {
+      const api = installFakeMonthsApi({ '2026-12': { lines: [rent, savings, phone], income: [pay30, pay15] } })
+      const user = userEvent.setup()
+      renderRoute('/')
+      const first = await findSection('First half')
+      const totals = within(first.getByRole('group', { name: 'First half totals' }))
+      expect(totals.getByText('Bills total').nextSibling).toHaveTextContent('$1,700.00')
+      expect(totals.getByText('Counted total').nextSibling).toHaveTextContent('$1,500.00')
+      expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$500.00')
+
+      await user.click(row('Rent').getByRole('button', { name: 'Edit amount for Rent' }))
+      const input = first.getByLabelText('Amount this month')
+      await user.clear(input)
+      await user.type(input, `${typed}{Enter}`)
+
+      await waitFor(() => expect(first.queryByRole('form')).not.toBeInTheDocument())
+      expect(row('Rent').getByText('$0.00')).toBeInTheDocument()
+      expect(totals.getByText('Bills total').nextSibling).toHaveTextContent('$200.00')
+      expect(totals.getByText('Counted total').nextSibling).toHaveTextContent('$0.00')
+      expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$2,000.00')
+      expect(screen.getByTestId('First half header leftover')).toHaveTextContent('$2,000.00')
+
+      await user.click(row('Rent').getByRole('button', { name: 'Edit amount for Rent' }))
+      const again = first.getByLabelText('Amount this month')
+      expect(again).toHaveValue('0.00')
+      await user.clear(again)
+      await user.type(again, '1500{Enter}')
+      await waitFor(() => expect(first.queryByRole('form')).not.toBeInTheDocument())
+      expect(row('Rent').getByText('$1,500.00')).toBeInTheDocument()
+      expect(totals.getByText('Bills total').nextSibling).toHaveTextContent('$1,700.00')
+      expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$500.00')
+
+      expect(api.mutations).toEqual([
+        { method: 'PATCH', url: '/api/months/2026-12/lines/1', body: { amountCents: 0 } },
+        { method: 'PATCH', url: '/api/months/2026-12/lines/1', body: { amountCents: 150000 } },
+      ])
+    },
+  )
+
+  it('the line amount editor has no 0.00 placeholder; a cleared field shows the error and sends nothing', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+
+    await user.click(row('Rent').getByRole('button', { name: 'Edit amount for Rent' }))
+    const form = within(screen.getByRole('form', { name: 'Edit amount for Rent' }))
+    const input = form.getByLabelText('Amount this month')
+    // the value is selected on focus, so Backspace empties the field
+    await user.keyboard('{Backspace}')
+    expect(input).toHaveValue('')
+    expect(input).not.toHaveAttribute('placeholder', noZeroPlaceholder)
+    await user.keyboard('{Enter}')
+    expect(form.getByText('Enter an amount like 1234.56')).toBeInTheDocument()
+    expect(api.mutations).toEqual([])
+  })
+
+  it('a $0.00 line starts due, steps to submitted and paid and back, and counts in progress', async () => {
+    const zero = makeLine({ id: 9, name: 'Zero card', amountCents: 0, dueDay: 5 })
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent, zero], income: [pay30] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Zero card')
+
+    expect(row('Zero card').getByText('$0.00')).toBeInTheDocument()
+    expect(row('Zero card').getByRole('button', { name: 'Mark Zero card submitted' })).toHaveClass('bg-status-due')
+    expect(screen.getByTestId('First half progress')).toHaveTextContent('0 of 2 paid, 0 submitted')
+    expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$500.00')
+
+    await user.click(row('Zero card').getByRole('button', { name: 'Mark Zero card submitted' }))
+    const submitted = await row('Zero card').findByRole('button', { name: 'Mark Zero card paid' })
+    expect(submitted).toHaveClass('bg-status-submitted')
+    await waitFor(() => expect(screen.getByTestId('First half progress')).toHaveTextContent('0 of 2 paid, 1 submitted'))
+
+    await user.click(submitted)
+    expect(await row('Zero card').findByText('Paid')).toHaveClass('bg-status-paid')
+    await waitFor(() => expect(screen.getByTestId('First half progress')).toHaveTextContent('1 of 2 paid, 0 submitted'))
+
+    await user.click(row('Zero card').getByRole('button', { name: 'Step Zero card back to submitted' }))
+    expect(await row('Zero card').findByRole('button', { name: 'Mark Zero card paid' })).toBeInTheDocument()
+    await user.click(row('Zero card').getByRole('button', { name: 'Step Zero card back to due' }))
+    expect(await row('Zero card').findByRole('button', { name: 'Mark Zero card submitted' })).toHaveClass('bg-status-due')
+
+    expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$500.00')
+    expect(api.mutations.map((m) => m.body)).toEqual([
+      { status: 'submitted' }, { status: 'paid' }, { status: 'submitted' }, { status: 'due' },
+    ])
+  })
+
+  it('income: no 0.00 placeholder; adding and editing at 0 send amountCents 0', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent], income: [pay30] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    const first = await findSection('First half')
+
+    await user.click(first.getByRole('button', { name: 'Add income to the first half' }))
+    let form = within(first.getByRole('form', { name: 'New income' }))
+    expect(form.getByLabelText('Amount')).toHaveValue('')
+    expect(form.getByLabelText('Amount')).not.toHaveAttribute('placeholder', noZeroPlaceholder)
+    await user.type(form.getByLabelText('Amount'), '0.00')
+    await user.type(form.getByLabelText('Label'), 'Bonus')
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    expect(await first.findByText('Bonus')).toBeInTheDocument()
+    expect(first.getByText('Bonus').closest('li')).toHaveTextContent('$0.00')
+
+    await user.click(first.getByRole('button', { name: 'Edit income Paycheck 30th' }))
+    form = within(first.getByRole('form', { name: 'Edit income Paycheck 30th' }))
+    await user.clear(form.getByLabelText('Amount'))
+    expect(form.getByLabelText('Amount')).not.toHaveAttribute('placeholder', noZeroPlaceholder)
+    await user.type(form.getByLabelText('Amount'), '0')
+    await user.click(form.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(first.queryByRole('form')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('-$1,500.00'))
+
+    expect(api.mutations).toEqual([
+      { method: 'POST', url: '/api/months/2026-12/income', body: { half: 'first', amountCents: 0, label: 'Bonus' } },
+      { method: 'PUT', url: '/api/months/2026-12/income/10', body: { amountCents: 0, label: 'Paycheck 30th' } },
+    ])
+  })
+
+  it('one-off: no 0.00 placeholder; adding at $0.00 and editing to 0 send amountCents 0', async () => {
+    const gift = makeLine({ id: 50, billId: null, name: 'Gift', amountCents: 2500, dueDay: 3 })
+    const api = installFakeMonthsApi({ '2026-12': { lines: [rent, gift], income: [pay30] } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Gift')
+
+    await user.click(screen.getByRole('button', { name: 'Add item to First half' }))
+    let dialog = within(await screen.findByRole('dialog', { name: 'Add item to First half' }))
+    expect(dialog.getByLabelText('Amount ($)')).toHaveValue('')
+    expect(dialog.getByLabelText('Amount ($)')).not.toHaveAttribute('placeholder', noZeroPlaceholder)
+    await user.type(dialog.getByLabelText('Name'), 'Free trial')
+    await user.type(dialog.getByLabelText('Amount ($)'), '$0.00')
+    await user.click(dialog.getByRole('button', { name: 'Add item' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(row('Free trial').getByText('$0.00')).toBeInTheDocument()
+    expect(row('Free trial').getByRole('button', { name: 'Mark Free trial submitted' })).toBeInTheDocument()
+
+    await user.click(row('Gift').getByRole('button', { name: 'Edit Gift' }))
+    dialog = within(await screen.findByRole('dialog', { name: 'Edit one-off item' }))
+    await user.clear(dialog.getByLabelText('Amount ($)'))
+    expect(dialog.getByLabelText('Amount ($)')).not.toHaveAttribute('placeholder', noZeroPlaceholder)
+    await user.type(dialog.getByLabelText('Amount ($)'), '0')
+    await user.click(dialog.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(row('Gift').getByText('$0.00')).toBeInTheDocument()
+    expect(screen.getByTestId('First half totals leftover')).toHaveTextContent('$500.00')
+
+    expect(api.mutations.map((m) => [m.method, m.url, (m.body as { amountCents: number }).amountCents])).toEqual([
+      ['POST', '/api/months/2026-12/lines', 0],
+      ['PUT', '/api/months/2026-12/lines/50', 0],
+    ])
+  })
+})

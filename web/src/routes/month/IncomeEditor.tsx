@@ -66,7 +66,6 @@ function IncomeForm({
           onBlur={() => setTouched(true)}
           aria-invalid={showError || undefined}
           aria-describedby={showError ? `${id}-amount-error` : undefined}
-          placeholder="0.00"
         />
         {showError && (
           <p id={`${id}-amount-error`} className="text-xs text-destructive">
