@@ -32,12 +32,12 @@ describe('Layout', () => {
     expect(screen.getByText('Page not found.')).toBeInTheDocument()
   })
 
-  it('has Month, Bills and Status links in the header', async () => {
+  it('has Month, History, Bills and Status links in the header', async () => {
     installFakeMonthsApi()
     renderRoute('/')
 
     const nav = within(screen.getByRole('navigation', { name: 'Main' }))
-    expect(nav.getAllByRole('link').map((l) => l.textContent)).toEqual(['Month', 'Bills', 'Status'])
+    expect(nav.getAllByRole('link').map((l) => l.textContent)).toEqual(['Month', 'History', 'Bills', 'Status'])
     const month = nav.getByRole('link', { name: 'Month' })
     expect(month).toHaveAttribute('href', '/')
     expect(month).toHaveAttribute('aria-current', 'page')
@@ -49,6 +49,22 @@ describe('Layout', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Bills' })).toBeInTheDocument()
     expect(nav.getByRole('link', { name: 'Bills' })).toHaveAttribute('aria-current', 'page')
     expect(month).not.toHaveAttribute('aria-current')
+  })
+
+  it('the History link goes to /history and is marked current there', async () => {
+    installFakeMonthsApi()
+    renderRoute('/')
+    const nav = within(screen.getByRole('navigation', { name: 'Main' }))
+    const history = nav.getByRole('link', { name: 'History' })
+    expect(history).toHaveAttribute('href', '/history')
+    expect(history).not.toHaveAttribute('aria-current')
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, { months: [] })))
+    await userEvent.setup().click(history)
+    expect(await screen.findByRole('heading', { level: 1, name: 'History' })).toBeInTheDocument()
+    expect(history).toHaveAttribute('aria-current', 'page')
+    expect(nav.getByRole('link', { name: 'Month' })).not.toHaveAttribute('aria-current')
+    expect(nav.getByRole('link', { name: 'Bills' })).not.toHaveAttribute('aria-current')
   })
 
   it('marks Month as current on /months/:ym', () => {

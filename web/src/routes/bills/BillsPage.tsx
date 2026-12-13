@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ExternalLinkIcon, PlusIcon } from 'lucide-react'
+import { Link } from 'react-router'
 import type { Bill, Half } from '@/api/bills'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -62,6 +63,11 @@ function BillRow({ bill, onEdit }: { bill: Bill; onEdit: (bill: Bill) => void })
       </div>
       <span className="font-medium tabular-nums">{formatCents(bill.amountCents)}</span>
       <div className="flex gap-1">
+        <Button asChild variant="ghost" size="sm">
+          <Link to={`/bills/${bill.id}/history`} aria-label={`History of ${bill.name}`}>
+            History
+          </Link>
+        </Button>
         <Button variant="ghost" size="sm" onClick={() => onEdit(bill)} aria-label={`Edit ${bill.name}`}>
           Edit
         </Button>

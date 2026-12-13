@@ -65,7 +65,7 @@ describe('BillsPage', () => {
     expect(rent).toHaveTextContent('Rent')
     expect(rent).toHaveTextContent('$1,234.56')
     expect(rent).toHaveTextContent('Due 28th')
-    expect(within(rent).queryByRole('link')).not.toBeInTheDocument()
+    expect(within(rent).queryByRole('link', { name: /^Pay / })).not.toBeInTheDocument()
     expect(within(rent).queryByText('Not in leftover')).not.toBeInTheDocument()
 
     expect(insurance).toHaveTextContent('Car insurance')
@@ -213,5 +213,21 @@ describe('BillsPage', () => {
       },
     ])
     expect(await screen.findByText('$950.50')).toBeInTheDocument()
+  })
+
+  it('each bill row, archived ones too, links to its history', async () => {
+    installFakeBillsApi([
+      makeBill({ id: 7, name: 'Internet', dueDay: 20, half: 'second' }),
+      makeBill({ id: 8, name: 'Old gym', active: false }),
+    ])
+    renderRoute('/bills')
+
+    const link = await screen.findByRole('link', { name: 'History of Internet' })
+    expect(link).toHaveAttribute('href', '/bills/7/history')
+    expect(link).toHaveTextContent('History')
+    expect(screen.queryByRole('link', { name: 'History of Old gym' })).not.toBeInTheDocument()
+
+    await userEvent.setup().click(screen.getByRole('switch', { name: 'Show archived' }))
+    expect(await screen.findByRole('link', { name: 'History of Old gym' })).toHaveAttribute('href', '/bills/8/history')
   })
 })

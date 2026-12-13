@@ -1,6 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import { jsonResponse } from '@/test/render'
-import { archiveBill, createBill, listBills, unarchiveBill, updateBill, type Bill, type BillInput } from './bills'
+import {
+  archiveBill,
+  createBill,
+  getBillHistory,
+  listBills,
+  unarchiveBill,
+  updateBill,
+  type Bill,
+  type BillHistory,
+  type BillInput,
+} from './bills'
 import { ApiError } from './client'
 
 const input: BillInput = {
@@ -72,5 +82,23 @@ describe('bills API functions', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).status).toBe(400)
     expect((error as ApiError).message).toBe('amountCents: should be at least 0')
+  })
+
+  it('getBillHistory GETs /api/bills/:id/history', async () => {
+    const history: BillHistory = {
+      bill,
+      lines: [{ month: '2026-12', lineId: 3, amountCents: 7500, half: 'first', dueDay: 20, status: 'paid' }],
+    }
+    const fetchMock = stubFetch(200, history)
+    await expect(getBillHistory(7)).resolves.toEqual(history)
+    expect(call(fetchMock)).toMatchObject({ url: '/api/bills/7/history', method: 'GET' })
+  })
+
+  it('getBillHistory exposes a 404 as an unknown bill (null), other errors throw', async () => {
+    stubFetch(404, { error: 'bill not found' })
+    await expect(getBillHistory(999999)).resolves.toBeNull()
+
+    stubFetch(500, { error: 'internal error' })
+    await expect(getBillHistory(7)).rejects.toMatchObject({ name: 'ApiError', status: 500 })
   })
 })
