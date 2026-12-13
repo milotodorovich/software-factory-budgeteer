@@ -22,6 +22,8 @@ const input: BillInput = {
   half: 'first',
   payLink: null,
   countsTowardLeftover: true,
+  remainingBalanceCents: null,
+  endDate: null,
 }
 const bill: Bill = { ...input, id: 7, active: true }
 
@@ -37,6 +39,20 @@ function call(fetchMock: ReturnType<typeof vi.fn>) {
 }
 
 describe('bills API functions', () => {
+  it('createBill sends an installment bill with its balance and end date', async () => {
+    const loanInput: BillInput = {
+      ...input,
+      name: 'Car loan',
+      amountCents: 12000,
+      kind: 'installment',
+      remainingBalanceCents: 420000,
+      endDate: '2027-03-10',
+    }
+    const fetchMock = stubFetch(201, { ...loanInput, id: 8, active: true })
+    await expect(createBill(loanInput)).resolves.toMatchObject({ remainingBalanceCents: 420000, endDate: '2027-03-10' })
+    expect(JSON.parse(call(fetchMock).body as string)).toEqual(loanInput)
+  })
+
   it('listBills GETs /api/bills and unwraps the list', async () => {
     const fetchMock = stubFetch(200, { bills: [bill] })
     await expect(listBills()).resolves.toEqual([bill])

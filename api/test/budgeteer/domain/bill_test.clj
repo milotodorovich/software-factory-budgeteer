@@ -75,7 +75,7 @@
   (is (= "amountCents" (error-field (assoc monthly :amountCents -1))))
   (is (= "amountCents" (error-field (assoc monthly :amountCents 19.99))))
   (is (= "amountCents" (error-field (assoc monthly :amountCents "100"))))
-  (is (= "kind" (error-field (assoc monthly :kind "installment"))))
+  (is (= "kind" (error-field (assoc monthly :kind "weekly"))))
   (is (= "dueDay" (error-field (assoc monthly :dueDay 0))))
   (is (= "dueDay" (error-field (assoc monthly :dueDay 32))))
   (is (= "half" (error-field (assoc monthly :half "third")))))
@@ -114,9 +114,77 @@
              :counts_toward_leftover 0 :active 1 :created_at "t" :updated_at "t"}
         b   (bill/row->bill row)]
     (is (= {:id 7 :name "Rent" :amountCents 150000 :kind "annual" :dueDay 15 :dueMonth 3
-            :half "second" :payLink "https://x.com" :countsTowardLeftover false :active true}
+            :half "second" :payLink "https://x.com" :countsTowardLeftover false
+            :remainingBalanceCents nil :endDate nil :active true}
            b))
     (is (= {:name "Rent" :amount_cents 150000 :kind "annual" :due_day 15 :due_month 3
-            :half "second" :pay_link "https://x.com" :counts_toward_leftover 0}
+            :half "second" :pay_link "https://x.com" :counts_toward_leftover 0
+            :remaining_balance_cents nil :end_date nil}
            (bill/bill->row b)))
     (is (= 1 (:counts_toward_leftover (bill/bill->row monthly))))))
+
+;; --- installment bills ----------------------------------------------------------
+
+(def installment
+  {:name "Car loan" :amountCents 12000 :kind "installment" :dueDay 10 :dueMonth nil
+   :half "first" :payLink nil :countsTowardLeftover true
+   :remainingBalanceCents 420000 :endDate "2027-03-10"})
+
+(deftest installment-validation
+  (testing "a valid installment bill"
+    (is (nil? (bill/validate installment)))
+    (is (nil? (bill/validate (assoc installment :remainingBalanceCents 0))) "a balance of 0 is fine"))
+  (testing "every error names its field"
+    (doseq [[desc b field] [["balance missing"   (dissoc installment :remainingBalanceCents) "remainingBalanceCents"]
+                            ["balance null"      (assoc installment :remainingBalanceCents nil) "remainingBalanceCents"]
+                            ["balance negative"  (assoc installment :remainingBalanceCents -1) "remainingBalanceCents"]
+                            ["balance decimal"   (assoc installment :remainingBalanceCents 1.5) "remainingBalanceCents"]
+                            ["balance string"    (assoc installment :remainingBalanceCents "100") "remainingBalanceCents"]
+                            ["end date missing"  (dissoc installment :endDate) "endDate"]
+                            ["end date null"     (assoc installment :endDate nil) "endDate"]
+                            ["end date Feb 30"   (assoc installment :endDate "2027-02-30") "endDate"]
+                            ["end date shape"    (assoc installment :endDate "2027-3-10") "endDate"]
+                            ["end date junk"     (assoc installment :endDate "soon") "endDate"]
+                            ["with a due month"  (assoc installment :dueMonth 3) "dueMonth"]
+                            ["monthly + balance" (assoc monthly :remainingBalanceCents 100) "remainingBalanceCents"]
+                            ["monthly + end"     (assoc monthly :endDate "2027-03-10") "endDate"]
+                            ["annual + balance"  (assoc annual :remainingBalanceCents 0) "remainingBalanceCents"]
+                            ["annual + end"      (assoc annual :endDate "2027-03-10") "endDate"]]]
+      (is (= field (error-field b)) desc)))
+  (testing "messages"
+    (is (= "remainingBalanceCents: is required for an installment bill"
+           (bill/validate (dissoc installment :remainingBalanceCents))))
+    (is (= "endDate: must be a real calendar date written YYYY-MM-DD"
+           (bill/validate (assoc installment :endDate "2027-02-30"))))
+    (is (= "endDate: must be null for an annual bill"
+           (bill/validate (assoc annual :endDate "2027-03-10"))))))
+
+(deftest normalize-installment-fields
+  (testing "missing values default to nil"
+    (let [b (bill/prepare-create (dissoc monthly :remainingBalanceCents :endDate))]
+      (is (contains? b :remainingBalanceCents))
+      (is (contains? b :endDate))
+      (is (nil? (:remainingBalanceCents b)))
+      (is (nil? (:endDate b)))
+      (is (nil? (bill/validate b)) "monthly bills that omit both keep working")))
+  (testing "a blank end date is nil"
+    (is (nil? (:endDate (bill/prepare-update (assoc monthly :endDate "  ")))))
+    (is (= "endDate" (error-field (bill/prepare-update (assoc installment :endDate ""))))))
+  (testing "given values are kept"
+    (let [b (bill/prepare-create installment)]
+      (is (= 420000 (:remainingBalanceCents b)))
+      (is (= "2027-03-10" (:endDate b))))))
+
+(deftest installment-row-mapping
+  (let [row {:id 9 :name "Car loan" :amount_cents 12000 :kind "installment" :due_day 10
+             :due_month nil :half "first" :pay_link nil :counts_toward_leftover 1 :active 1
+             :remaining_balance_cents 420000 :end_date "2027-03-10"}
+        b   (bill/row->bill row)]
+    (is (= {:id 9 :name "Car loan" :amountCents 12000 :kind "installment" :dueDay 10
+            :dueMonth nil :half "first" :payLink nil :countsTowardLeftover true
+            :remainingBalanceCents 420000 :endDate "2027-03-10" :active true}
+           b))
+    (is (= {:name "Car loan" :amount_cents 12000 :kind "installment" :due_day 10 :due_month nil
+            :half "first" :pay_link nil :counts_toward_leftover 1
+            :remaining_balance_cents 420000 :end_date "2027-03-10"}
+           (bill/bill->row b)))))

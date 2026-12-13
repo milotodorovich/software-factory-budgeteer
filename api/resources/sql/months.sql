@@ -26,10 +26,16 @@ VALUES (:budget_month_id, :bill_id, :name, :amount_cents, :due_day, :half,
 RETURNING *;
 
 -- :name lines-by-month :? :*
--- :doc Every line of budget month :budget_month_id. Callers sort with
--- budgeteer.domain.month/sort-lines (the order is a domain rule).
-SELECT * FROM budget_lines WHERE budget_month_id = :budget_month_id
-ORDER BY id;
+-- :doc Every line of budget month :budget_month_id, with its source bill's kind
+-- and remaining balance (bill_kind, bill_remaining_balance_cents; NULL for a
+-- one-off line), from which budgeteer.domain.month/row->line builds the line's
+-- installment figures. Callers sort with budgeteer.domain.month/sort-lines (the
+-- order is a domain rule).
+SELECT l.*, b.kind AS bill_kind, b.remaining_balance_cents AS bill_remaining_balance_cents
+FROM budget_lines l
+LEFT JOIN bills b ON b.id = l.bill_id
+WHERE l.budget_month_id = :budget_month_id
+ORDER BY l.id;
 
 -- :name income-by-month :? :*
 -- :doc Every income entry of budget month :budget_month_id, by id.
@@ -62,7 +68,8 @@ WHERE id = :id AND budget_month_id = :budget_month_id;
 -- :budget_month_id and returns it, or nil if that month has no such line. A nil
 -- :status or :amount_cents keeps the stored value (see
 -- budgeteer.domain.month/line-patch->row). Only this month's line changes: the
--- source bill and other months are never touched.
+-- source bill and other months are never touched here (an installment bill's
+-- balance changes through update-bill-balance! in the same transaction).
 UPDATE budget_lines
 SET status = COALESCE(:status, status),
     amount_cents = COALESCE(:amount_cents, amount_cents),
@@ -74,7 +81,11 @@ RETURNING *;
 -- :doc Line :id of budget month :budget_month_id, or nil (also nil for a line of
 -- another month). Handlers use it to tell an unknown line (404) from a copied
 -- line that cannot change this way (409).
-SELECT * FROM budget_lines WHERE id = :id AND budget_month_id = :budget_month_id;
+-- Carries the source bill's kind and balance like lines-by-month.
+SELECT l.*, b.kind AS bill_kind, b.remaining_balance_cents AS bill_remaining_balance_cents
+FROM budget_lines l
+LEFT JOIN bills b ON b.id = l.bill_id
+WHERE l.id = :id AND l.budget_month_id = :budget_month_id;
 
 -- :name update-one-off! :<! :1
 -- :doc Sets every editable field of one-off line :id (bill_id IS NULL) in budget
@@ -102,6 +113,19 @@ WHERE id = :id AND budget_month_id = :budget_month_id AND bill_id IS NULL;
 -- and one-off lines; the source bill's half is never touched.
 UPDATE budget_lines
 SET half = :half,
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = :id AND budget_month_id = :budget_month_id
+RETURNING *;
+
+-- :name update-line-balance! :<! :1
+-- :doc Sets the installment figures stored on line :id of budget month
+-- :budget_month_id: :balance_applied_cents (what its payment took off the bill's
+-- balance) and :balance_after_cents (the balance right after it). Both are set
+-- exactly as given, NULL included (a step back clears them), so no COALESCE.
+-- Returns the row, or nil if that month has no such line.
+UPDATE budget_lines
+SET balance_applied_cents = :balance_applied_cents,
+    balance_after_cents = :balance_after_cents,
     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE id = :id AND budget_month_id = :budget_month_id
 RETURNING *;

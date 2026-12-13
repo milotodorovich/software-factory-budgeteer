@@ -37,8 +37,8 @@
 
 (def expected-migrations
   "One per *.up.sql under resources/migrations/ (001-meta, 002-bills,
-  003-budget-months)."
-  3)
+  003-budget-months, 004-installment-loans)."
+  4)
 
 (deftest migrations-apply-once
   (let [path (ts/temp-db-path)]

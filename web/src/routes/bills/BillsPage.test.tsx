@@ -209,6 +209,8 @@ describe('BillsPage', () => {
           half: 'second',
           payLink: 'https://insurer.example.com',
           countsTowardLeftover: false,
+          remainingBalanceCents: null,
+          endDate: null,
         },
       },
     ])
@@ -229,5 +231,48 @@ describe('BillsPage', () => {
 
     await userEvent.setup().click(screen.getByRole('switch', { name: 'Show archived' }))
     expect(await screen.findByRole('link', { name: 'History of Old gym' })).toHaveAttribute('href', '/bills/8/history')
+  })
+
+  it('shows an installment bill with its badge, balance and end date', async () => {
+    installFakeBillsApi([
+      makeBill({
+        id: 1,
+        name: 'Car loan',
+        amountCents: 12000,
+        kind: 'installment',
+        dueDay: 10,
+        remainingBalanceCents: 420000,
+        endDate: '2027-03-10',
+      }),
+      makeBill({ id: 2, name: 'Rent', amountCents: 150000, dueDay: 1 }),
+    ])
+    renderRoute('/bills')
+
+    const loan = within((await screen.findByText('Car loan')).closest('li')!)
+    expect(loan.getByText('Installment')).toBeInTheDocument()
+    expect(loan.getByText('Balance $4,200.00 · Ends Mar 10, 2027')).toBeInTheDocument()
+    expect(loan.getByText('Due 10th')).toBeInTheDocument()
+
+    const rent = within(screen.getByText('Rent').closest('li')!)
+    expect(rent.queryByText('Installment')).not.toBeInTheDocument()
+    expect(rent.queryByText(/^Balance/)).not.toBeInTheDocument()
+  })
+
+  it('shows a paid-off loan as Balance $0.00', async () => {
+    installFakeBillsApi([
+      makeBill({ id: 1, name: 'Card', kind: 'installment', remainingBalanceCents: 0, endDate: '2026-12-31' }),
+    ])
+    renderRoute('/bills')
+    expect(await screen.findByText('Balance $0.00 · Ends Dec 31, 2026')).toBeInTheDocument()
+  })
+
+  it('on mobile the details take the full row, with the amount and actions wrapping below', async () => {
+    installFakeBillsApi([
+      makeBill({ id: 1, name: 'Car loan', kind: 'installment', remainingBalanceCents: 420000, endDate: '2027-03-10' }),
+    ])
+    renderRoute('/bills')
+    const li = (await screen.findByText('Car loan')).closest('li')!
+    expect(li.querySelector('[data-slot="details"]')).toHaveClass('basis-full', 'sm:basis-0', 'sm:flex-1')
+    expect(li.querySelector('[data-slot="actions"]')).toHaveClass('ml-auto', 'sm:ml-0')
   })
 })

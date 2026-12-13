@@ -48,6 +48,18 @@ export function formatDue(bill: { kind: string; dueDay: number; dueMonth: number
   return ordinal(bill.dueDay)
 }
 
+/**
+ * An ISO date as "Mon D, YYYY": "2027-03-10" -> "Mar 10, 2027". Works on the
+ * text, so no time zone can shift the day. Anything else is returned as given.
+ */
+export function formatDate(iso: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso)
+  if (!match) return iso
+  const month = Number(match[2])
+  if (month < 1 || month > 12) return iso
+  return `${MONTH_NAMES[month - 1].slice(0, 3)} ${Number(match[3])}, ${match[1]}`
+}
+
 const DOLLARS = /^\$?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$/
 
 /**

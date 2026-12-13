@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { centsToDollarInput, formatCents, formatDue, ordinal, parseDollarsToCents } from './format'
+import { centsToDollarInput, formatCents, formatDate, formatDue, ordinal, parseDollarsToCents } from './format'
 
 describe('formatCents', () => {
   it.each([
@@ -75,4 +75,20 @@ describe('parseDollarsToCents', () => {
       expect(parseDollarsToCents(text)).toBeNull()
     },
   )
+})
+
+describe('formatDate', () => {
+  it.each([
+    ['2027-03-10', 'Mar 10, 2027'],
+    ['2026-12-01', 'Dec 1, 2026'],
+    ['2028-02-29', 'Feb 29, 2028'],
+    ['2027-01-31', 'Jan 31, 2027'],
+  ])('%s -> %s', (iso, text) => {
+    expect(formatDate(iso)).toBe(text)
+  })
+
+  it('returns anything that is not YYYY-MM-DD as given', () => {
+    expect(formatDate('2027-13-01')).toBe('2027-13-01')
+    expect(formatDate('soon')).toBe('soon')
+  })
 })

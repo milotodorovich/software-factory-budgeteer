@@ -6,8 +6,11 @@
   A bill in the API shape:
     {:id 1 :name \"Rent\" :amountCents 150000 :kind \"monthly\" :dueDay 1
      :dueMonth nil :half \"first\" :payLink nil :countsTowardLeftover true
-     :active true}"
-  (:require [clojure.string :as str]
+     :remainingBalanceCents nil :endDate nil :active true}
+  An installment bill also carries its remaining balance (cents) and end date:
+    {... :kind \"installment\" :remainingBalanceCents 420000 :endDate \"2027-03-10\"}"
+  (:require [budgeteer.domain.loan :as loan]
+            [clojure.string :as str]
             [lambdaisland.uri :as uri]))
 
 ;; --- half --------------------------------------------------------------------
@@ -28,12 +31,15 @@
 (defn normalize
   "Cleans a request body (already shape-checked by malli): trims the name, stores
   a blank or missing payLink as nil, defaults countsTowardLeftover to true and a
-  missing dueMonth to nil. Does not touch half."
+  missing dueMonth, remainingBalanceCents or endDate to nil (a blank endDate is
+  nil too). Does not touch half."
   [input]
   (-> input
       (update :name #(some-> % str/trim))
       (assoc :payLink (blank->nil (:payLink input)))
       (assoc :dueMonth (:dueMonth input))
+      (assoc :remainingBalanceCents (:remainingBalanceCents input))
+      (assoc :endDate (let [d (:endDate input)] (if (string? d) (blank->nil d) d)))
       (update :countsTowardLeftover #(if (nil? %) true %))))
 
 (defn prepare-create
@@ -84,7 +90,7 @@
   that starts with the offending field's name, or nil when the bill is valid.
   Types and ranges (amountCents >= 0, dueDay 1-31, the kind and half enums) are
   the malli schemas' job, but are re-checked here so the function stands alone."
-  [{:keys [name amountCents kind dueDay dueMonth half payLink]}]
+  [{:keys [name amountCents kind dueDay dueMonth half payLink remainingBalanceCents endDate]}]
   (cond
     (str/blank? name)
     "name: must not be blank"
@@ -92,14 +98,35 @@
     (not (and (int? amountCents) (>= amountCents 0)))
     "amountCents: must be an integer of at least 0"
 
-    (not (contains? #{"monthly" "annual"} kind))
-    "kind: must be monthly or annual"
+    (not (contains? #{"monthly" "annual" "installment"} kind))
+    "kind: must be monthly, annual or installment"
 
     (not (and (int? dueDay) (<= 1 dueDay 31)))
     "dueDay: must be an integer from 1 to 31"
 
     (and (= kind "monthly") (some? dueMonth))
     "dueMonth: must be null for a monthly bill"
+
+    (and (= kind "installment") (some? dueMonth))
+    "dueMonth: must be null for an installment bill"
+
+    (and (= kind "installment") (nil? remainingBalanceCents))
+    "remainingBalanceCents: is required for an installment bill"
+
+    (and (= kind "installment") (not (and (int? remainingBalanceCents) (>= remainingBalanceCents 0))))
+    "remainingBalanceCents: must be an integer of at least 0"
+
+    (and (= kind "installment") (nil? endDate))
+    "endDate: is required for an installment bill"
+
+    (and (= kind "installment") (not (loan/valid-date? endDate)))
+    "endDate: must be a real calendar date written YYYY-MM-DD"
+
+    (and (not= kind "installment") (some? remainingBalanceCents))
+    (str "remainingBalanceCents: must be null for " (if (= kind "annual") "an annual" "a monthly") " bill")
+
+    (and (not= kind "installment") (some? endDate))
+    (str "endDate: must be null for " (if (= kind "annual") "an annual" "a monthly") " bill")
 
     (and (= kind "annual") (nil? dueMonth))
     "dueMonth: is required for an annual bill"
@@ -150,6 +177,8 @@
    :half                 (:half row)
    :payLink              (:pay_link row)
    :countsTowardLeftover (int->bool (:counts_toward_leftover row))
+   :remainingBalanceCents (:remaining_balance_cents row)
+   :endDate              (:end_date row)
    :active               (int->bool (:active row))})
 
 (defn bill->row
@@ -162,4 +191,6 @@
    :due_month              (:dueMonth bill)
    :half                   (:half bill)
    :pay_link               (:payLink bill)
-   :counts_toward_leftover (bool->int (:countsTowardLeftover bill))})
+   :counts_toward_leftover (bool->int (:countsTowardLeftover bill))
+   :remaining_balance_cents (:remainingBalanceCents bill)
+   :end_date               (:endDate bill)})

@@ -11,10 +11,14 @@
 
   A line in the API shape:
     {:id 3 :billId 1 :name \"Rent\" :amountCents 150000 :dueDay 1 :half \"first\"
-     :payLink nil :countsTowardLeftover true :status \"due\"}
+     :payLink nil :countsTowardLeftover true :status \"due\" :installment nil}
+  A line copied from an installment bill has installment figures instead of nil
+  (see budgeteer.domain.loan/line-installment):
+    {... :installment {:paymentCents 12000 :balanceAfterCents 408000 :capped false}}
   An income entry in the API shape:
     {:id 2 :half \"second\" :amountCents 250000 :label \"Paycheck\"}"
   (:require [budgeteer.domain.bill :as bill]
+            [budgeteer.domain.loan :as loan]
             [clojure.string :as str]
             [java-time.api :as jt]))
 
@@ -60,13 +64,15 @@
 
 (defn copied?
   "True when `bill` (API shape) is copied into budget month `ym`: active monthly
-  bills always, active annual bills only in their due month. Archived bills and
-  installment bills never are."
-  [ym {:keys [active kind dueMonth]}]
+  bills always, active annual bills only in their due month, and active
+  installment bills while `ym` is on or before the month of their end date
+  (whatever their remaining balance). Archived bills never are."
+  [ym {:keys [active kind dueMonth endDate]}]
   (and (true? active)
        (case kind
-         "monthly" true
-         "annual"  (= dueMonth (month-number ym))
+         "monthly"     true
+         "annual"      (= dueMonth (month-number ym))
+         "installment" (loan/copied-through? ym endDate)
          false)))
 
 (defn bill->line
@@ -292,7 +298,13 @@
 (defn- int->bool [n] (= 1 n))
 (defn- bool->int [b] (if b 1 0))
 
-(defn row->line [row]
+(defn row->line
+  "A budget_lines row to the API shape. Rows read through lines-by-month or
+  get-line carry their source bill's kind and balance (bill_kind,
+  bill_remaining_balance_cents, LEFT JOINed), from which :installment is built;
+  rows without them (one-off lines, or rows not read through the join) get
+  :installment nil."
+  [row]
   {:id                   (:id row)
    :billId               (:bill_id row)
    :name                 (:name row)
@@ -301,7 +313,14 @@
    :half                 (:half row)
    :payLink              (:pay_link row)
    :countsTowardLeftover (int->bool (:counts_toward_leftover row))
-   :status               (:status row)})
+   :status               (:status row)
+   :installment          (loan/line-installment
+                          {:bill-kind     (:bill_kind row)
+                           :bill-balance  (:bill_remaining_balance_cents row)
+                           :status        (:status row)
+                           :amount        (:amount_cents row)
+                           :applied       (:balance_applied_cents row)
+                           :balance-after (:balance_after_cents row)})})
 
 (defn line->row
   "A new line to the parameters of insert-line!."

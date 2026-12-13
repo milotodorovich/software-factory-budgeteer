@@ -3,6 +3,17 @@ import { ApiError, apiGet, apiSend } from './client'
 
 export type BillStatus = 'due' | 'submitted' | 'paid'
 
+/**
+ * A line's installment figures, computed by the API: what this payment takes
+ * off the loan's remaining balance, the balance left after it, and whether the
+ * payment is capped at the balance (paymentCents < amountCents).
+ */
+export type LineInstallment = {
+  paymentCents: number
+  balanceAfterCents: number
+  capped: boolean
+}
+
 /** A budget month's own copy of a bill. Amounts are integer cents. */
 export type Line = {
   id: number
@@ -15,6 +26,8 @@ export type Line = {
   payLink: string | null
   countsTowardLeftover: boolean
   status: BillStatus
+  /** Set only when the source bill is an installment bill; null otherwise. */
+  installment: LineInstallment | null
 }
 
 export type IncomeEntry = {

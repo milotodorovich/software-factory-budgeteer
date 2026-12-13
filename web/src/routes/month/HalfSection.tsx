@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { ArrowLeftRightIcon, PencilIcon, PlusIcon } from 'lucide-react'
 import type { Half } from '@/api/bills'
-import type { HalfBody, Line } from '@/api/months'
+import type { HalfBody, Line, LineInstallment } from '@/api/months'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -27,6 +27,22 @@ const halfTitle = (half: Half) => HALVES.find((h) => h.half === half)!.title
 
 /** The id of a half's section, the target of "Go to current pay run". */
 export const halfSectionId = (half: Half) => `${half}-half`
+
+/**
+ * An installment line's figures from the API, under its name: the loan's
+ * balance after this payment and, when the payment is capped at the remaining
+ * balance, by how much.
+ */
+function InstallmentNote({ installment }: { installment: LineInstallment }) {
+  return (
+    <div data-slot="installment" className="mt-0.5 text-xs text-muted-foreground">
+      <p>Balance after this payment {formatCents(installment.balanceAfterCents)}</p>
+      {installment.capped && (
+        <p>Payment capped at {formatCents(installment.paymentCents)} (the remaining balance)</p>
+      )}
+    </div>
+  )
+}
 
 /**
  * One line of a half. A copied line edits its amount inline (this month only);
@@ -61,15 +77,18 @@ function LineRow({ ym, line }: { ym: string; line: Line }) {
       )}
     >
       <span className="col-start-1 row-start-1 text-sm tabular-nums">{ordinal(line.dueDay)}</span>
-      <span className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-2">
-        <span className={cn('font-medium', notCounted && 'font-normal')}>{line.name}</span>
-        {oneOff && <Badge variant="secondary">One-off</Badge>}
-        {notCounted && (
-          <Badge variant="outline" className="text-muted-foreground">
-            Not counted
-          </Badge>
-        )}
-      </span>
+      <div className="col-start-2 row-start-1 min-w-0">
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className={cn('font-medium', notCounted && 'font-normal')}>{line.name}</span>
+          {oneOff && <Badge variant="secondary">One-off</Badge>}
+          {notCounted && (
+            <Badge variant="outline" className="text-muted-foreground">
+              Not counted
+            </Badge>
+          )}
+        </span>
+        {line.installment && <InstallmentNote installment={line.installment} />}
+      </div>
       <span className="col-start-3 row-start-1 flex items-center justify-end gap-1">
         <Button
           variant="ghost"

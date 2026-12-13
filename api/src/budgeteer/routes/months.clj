@@ -6,12 +6,18 @@
   copied line answers 409) and moving any line to the other half for this month
   only (PUT /lines/:id/half; the source bill's half never changes).
 
+  Installment loans: a line copied from an installment bill carries its
+  installment figures, and marking it paid or stepping it back from paid changes
+  the bill's remaining balance in the same transaction as the status
+  (budgeteer.domain.loan owns the balance rules).
+
   Handlers are thin: malli coerces the request, budgeteer.domain.month owns every
   rule (which bills are copied, the prefill source, totals, order, mapping), and
   budgeteer.db.months / budgeteer.db.bills persist."
   (:require [budgeteer.db.bills :as db.bills]
             [budgeteer.db.months :as db]
             [budgeteer.domain.bill :as bill]
+            [budgeteer.domain.loan :as loan]
             [budgeteer.domain.month :as month]
             [budgeteer.routes.bills :refer [ErrorBody Half]]
             [clojure.string :as str]
@@ -32,6 +38,15 @@
 (def LineStatus
   [:enum "due" "submitted" "paid"])
 
+(def LineInstallment
+  "A line's installment figures (budgeteer.domain.loan/line-installment): what
+  its payment takes off the bill's balance, the balance left after it, and
+  whether the payment is capped at the balance."
+  [:map
+   [:paymentCents [:int {:min 0}]]
+   [:balanceAfterCents [:int {:min 0}]]
+   [:capped :boolean]])
+
 (def Line
   [:map
    [:id :int]
@@ -42,7 +57,9 @@
    [:half Half]
    [:payLink [:maybe :string]]
    [:countsTowardLeftover :boolean]
-   [:status LineStatus]])
+   [:status LineStatus]
+   ;; null unless the line's source bill is an installment bill
+   [:installment [:maybe LineInstallment]]])
 
 (def Income
   [:map
@@ -232,14 +249,49 @@
 
 ;; --- lines (pay run) ---------------------------------------------------------
 
-(defn update-line-handler [{:keys [datasource parameters] :as request}]
-  (with-month request
-    (fn [{:keys [id]}]
-      (if-let [row (db/update-line! datasource
-                                    (month/line-patch->row id (get-in parameters [:path :id])
-                                                           (:body parameters)))]
-        {:status 200 :body (month/row->line row)}
-        line-not-found))))
+(def ^:private paid-amount-locked
+  {:status 409 :body {:error "step the line back from paid before changing its amount"}})
+
+(defn- change-line!
+  "Applies PATCH body `patch` to line `line-id` of budget month `month-id`
+  through `tx` (a transaction): the status and/or amount, and for a line copied
+  from an installment bill the balance effect of the status change
+  (budgeteer.domain.loan/status-change, computed with the line's amount after
+  this patch: a step back happens before an amount change, a payment after it).
+  Returns the response."
+  [tx month-id line-id patch]
+  (if-let [row (db/get-line tx {:budget_month_id month-id :id line-id})]
+    (let [installment? (= "installment" (:bill_kind row))
+          new-status   (:status patch)
+          new-amount   (:amountCents patch)]
+      (if (and installment?
+               (not (loan/amount-change-allowed? (:status row) new-status (:amount_cents row) new-amount)))
+        paid-amount-locked
+        (let [where {:budget_month_id month-id :id line-id}]
+          (db/update-line! tx (month/line-patch->row month-id line-id patch))
+          (when installment?
+            (let [change (loan/status-change (:status row) new-status
+                                             (:bill_remaining_balance_cents row)
+                                             (or new-amount (:amount_cents row))
+                                             (:balance_applied_cents row))]
+              (when-not (= :no-change change)
+                (db.bills/update-bill-balance! tx {:id                      (:bill_id row)
+                                                   :remaining_balance_cents (:balance change)})
+                (db/update-line-balance! tx (assoc where
+                                                   :balance_applied_cents (:applied change)
+                                                   :balance_after_cents (:balance-after change))))))
+          {:status 200 :body (month/row->line (db/get-line tx where))})))
+    line-not-found))
+
+(defn update-line-handler
+  "PATCH a line's status and/or amount. One transaction covers the reads, the
+  line and the installment bill's balance, so the bill's balance and the line's
+  stored applied amount never disagree."
+  [{:keys [datasource parameters]}]
+  (jdbc/with-transaction [tx datasource]
+    (if-let [{:keys [id]} (db/get-month tx {:month (get-in parameters [:path :ym])})]
+      (change-line! tx id (get-in parameters [:path :id]) (:body parameters))
+      month-not-found)))
 
 ;; --- month edits: one-off lines and moving a line ---------------------------
 
@@ -292,10 +344,12 @@
       (let [half (get-in parameters [:body :half])]
         (if (= half (:half line))
           {:status 200 :body line}
-          (if-let [row (db/update-line-half! datasource {:budget_month_id id
-                                                         :id (:id line)
-                                                         :half half})]
-            {:status 200 :body (month/row->line row)}
+          (if (db/update-line-half! datasource {:budget_month_id id
+                                                :id (:id line)
+                                                :half half})
+            ;; Re-read through the joined query so the line carries installment.
+            {:status 200 :body (month/row->line (db/get-line datasource {:budget_month_id id
+                                                                         :id (:id line)}))}
             line-not-found))))))
 
 ;; --- routes ------------------------------------------------------------------
@@ -351,11 +405,12 @@
     ["/lines/:id"
      {:parameters {:path LinePath}}
      [""
-      {:patch  {:summary    "Pay run: set a line's status and/or its amount for this month only"
+      {:patch  {:summary    "Pay run: set a line's status and/or its amount for this month only (an installment line's paid status also moves its bill's balance; 409 for an amount change while it stays paid)"
                 :parameters {:body LinePatch}
                 :responses  {200 {:body Line}
                              400 {:body ErrorBody}
-                             404 {:body ErrorBody}}
+                             404 {:body ErrorBody}
+                             409 {:body ErrorBody}}
                 :handler    update-line-handler}
        :put    {:summary    "Edit a one-off line (409 for a copied line)"
                 :parameters {:body OneOffUpdate}

@@ -18,6 +18,7 @@ import {
   type LinePatch,
   type OneOffInput,
 } from '@/api/months'
+import { billsQueryKey } from '../bills/useBills'
 
 export const monthQueryKey = (ym: string) => ['month', ym] as const
 
@@ -142,6 +143,11 @@ const lineMutationKey = (ym: string) => ['month', ym, 'line'] as const
  * so quick clicks reach the API in order. While several lines' status changes
  * are in flight, only the last one to settle refetches, so a refetch never
  * shows another line's pending change reverted.
+ *
+ * A status change also invalidates the bills queries: marking an installment
+ * line paid, or stepping it back, moves its bill's remaining balance, which the
+ * Bills screen (and a bill's history) shows. The line's own installment figures
+ * come back with the month refetch.
  */
 export function useUpdateLine(ym: string, id: number) {
   const queryClient = useQueryClient()
@@ -164,6 +170,7 @@ export function useUpdateLine(ym: string, id: number) {
       if (month && context?.previous) queryClient.setQueryData(key, withLineStatus(month, id, context.previous))
     },
     onSettled: (_line, _error, patch) => {
+      if (patch.status !== undefined) queryClient.invalidateQueries({ queryKey: billsQueryKey })
       // An amount save always refetches, and stays pending until the API's new
       // totals are in the cache.
       if (patch.amountCents !== undefined) return queryClient.invalidateQueries({ queryKey: key })

@@ -1,7 +1,8 @@
 import { ApiError, apiGet, apiSend } from './client'
 import type { BillStatus } from './months'
 
-export type BillKind = 'monthly' | 'annual'
+/** Monthly, annual (one due month a year), or an installment loan (a balance and an end date). */
+export type BillKind = 'monthly' | 'annual' | 'installment'
 export type Half = 'first' | 'second'
 
 /** A recurring bill, as every /api/bills response returns it. Amounts are integer cents. */
@@ -16,6 +17,10 @@ export type Bill = {
   half: Half
   payLink: string | null
   countsTowardLeftover: boolean
+  /** An installment bill's remaining balance in cents; null for monthly and annual bills. */
+  remainingBalanceCents: number | null
+  /** An installment bill's end date (YYYY-MM-DD); null for monthly and annual bills. */
+  endDate: string | null
   active: boolean
 }
 

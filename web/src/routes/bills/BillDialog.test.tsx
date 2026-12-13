@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import { installFakeBillsApi, makeBill } from '@/test/fakeBillsApi'
@@ -19,7 +19,7 @@ function field(dialog: HTMLElement, label: string) {
 }
 
 describe('BillDialog', () => {
-  it('has the fields, with Kind offering only Monthly and Annual and leftover checked', async () => {
+  it('has the fields, with Kind offering Monthly, Annual and Installment and leftover checked', async () => {
     const user = userEvent.setup()
     installFakeBillsApi([])
     renderRoute('/bills')
@@ -34,8 +34,7 @@ describe('BillDialog', () => {
 
     await user.click(within(dialog).getByRole('combobox', { name: 'Kind' }))
     const options = (await screen.findAllByRole('option')).map((o) => o.textContent)
-    expect(options).toEqual(['Monthly', 'Annual'])
-    expect(screen.queryByRole('option', { name: /installment/i })).not.toBeInTheDocument()
+    expect(options).toEqual(['Monthly', 'Annual', 'Installment'])
   })
 
   it('shows Due month only for Annual bills', async () => {
@@ -78,6 +77,8 @@ describe('BillDialog', () => {
           half: 'second',
           payLink: 'https://tv.example.com/billing',
           countsTowardLeftover: false,
+          remainingBalanceCents: null,
+          endDate: null,
         },
       },
     ])
@@ -295,5 +296,147 @@ describe('BillDialog', () => {
     dialog = await openAddDialog(user)
     expect(field(dialog, 'Name')).toHaveValue('')
     expect(api.mutations).toEqual([])
+  })
+
+  describe('installment bills', () => {
+    it('shows Remaining balance and End date only for Installment, and hides Due month', async () => {
+      const user = userEvent.setup()
+      installFakeBillsApi([])
+      renderRoute('/bills')
+      const dialog = await openAddDialog(user)
+
+      expect(within(dialog).queryByLabelText('Remaining balance ($)')).not.toBeInTheDocument()
+      expect(within(dialog).queryByLabelText('End date')).not.toBeInTheDocument()
+      await choose(user, dialog, 'Kind', 'Installment')
+      expect(field(dialog, 'Remaining balance ($)')).toBeInTheDocument()
+      expect(field(dialog, 'End date')).toHaveAttribute('type', 'date')
+      expect(within(dialog).queryByRole('combobox', { name: 'Due month' })).not.toBeInTheDocument()
+      await choose(user, dialog, 'Kind', 'Annual')
+      expect(within(dialog).queryByLabelText('Remaining balance ($)')).not.toBeInTheDocument()
+      expect(within(dialog).queryByLabelText('End date')).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('combobox', { name: 'Due month' })).toBeInTheDocument()
+    })
+
+    it('requires both fields, showing each error in place', async () => {
+      const user = userEvent.setup()
+      const api = installFakeBillsApi([])
+      renderRoute('/bills')
+      const dialog = await openAddDialog(user)
+
+      await user.type(field(dialog, 'Name'), 'Car loan')
+      await user.type(field(dialog, 'Amount ($)'), '120')
+      await user.type(field(dialog, 'Due day'), '10')
+      await choose(user, dialog, 'Kind', 'Installment')
+      await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+
+      expect(field(dialog, 'Remaining balance ($)')).toHaveAccessibleDescription('Enter the remaining balance.')
+      expect(field(dialog, 'Remaining balance ($)')).toHaveAttribute('aria-invalid', 'true')
+      expect(field(dialog, 'End date')).toHaveAccessibleDescription('Enter the end date.')
+      expect(field(dialog, 'End date')).toHaveAttribute('aria-invalid', 'true')
+      expect(api.mutations).toEqual([])
+
+      await user.type(field(dialog, 'Remaining balance ($)'), '1.234')
+      await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+      expect(field(dialog, 'Remaining balance ($)')).toHaveAccessibleDescription(
+        'Enter a dollar amount of 0 or more, with at most 2 decimal places.',
+      )
+      expect(api.mutations).toEqual([])
+    })
+
+    it('sends the balance in cents and the end date, with no due month', async () => {
+      const user = userEvent.setup()
+      const api = installFakeBillsApi([])
+      renderRoute('/bills')
+      const dialog = await openAddDialog(user)
+
+      await user.type(field(dialog, 'Name'), 'Car loan')
+      await user.type(field(dialog, 'Amount ($)'), '120')
+      await choose(user, dialog, 'Kind', 'Installment')
+      await user.type(field(dialog, 'Remaining balance ($)'), '4,200.5')
+      fireEvent.change(field(dialog, 'End date'), { target: { value: '2027-03-10' } })
+      await user.type(field(dialog, 'Due day'), '10')
+      await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(api.mutations).toEqual([
+        {
+          method: 'POST',
+          url: '/api/bills',
+          body: {
+            name: 'Car loan',
+            amountCents: 12000,
+            kind: 'installment',
+            dueDay: 10,
+            dueMonth: null,
+            half: 'first',
+            payLink: null,
+            countsTowardLeftover: true,
+            remainingBalanceCents: 420050,
+            endDate: '2027-03-10',
+          },
+        },
+      ])
+    })
+
+    it('editing an installment bill prefills both fields', async () => {
+      const user = userEvent.setup()
+      const api = installFakeBillsApi([
+        makeBill({
+          id: 3,
+          name: 'Car loan',
+          amountCents: 12000,
+          kind: 'installment',
+          dueDay: 10,
+          remainingBalanceCents: 420000,
+          endDate: '2027-03-10',
+        }),
+      ])
+      renderRoute('/bills')
+      await user.click(await screen.findByRole('button', { name: 'Edit Car loan' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Edit bill' })
+
+      expect(within(dialog).getByRole('combobox', { name: 'Kind' })).toHaveTextContent('Installment')
+      expect(field(dialog, 'Remaining balance ($)')).toHaveValue('4200.00')
+      expect(field(dialog, 'End date')).toHaveValue('2027-03-10')
+
+      await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(api.mutations).toHaveLength(1))
+      expect(api.mutations[0].body).toMatchObject({
+        kind: 'installment',
+        remainingBalanceCents: 420000,
+        endDate: '2027-03-10',
+        dueMonth: null,
+      })
+    })
+
+    it('switching an installment bill to Monthly sends null balance and end date', async () => {
+      const user = userEvent.setup()
+      const api = installFakeBillsApi([
+        makeBill({ id: 3, name: 'Car loan', kind: 'installment', remainingBalanceCents: 100, endDate: '2027-03-10' }),
+      ])
+      renderRoute('/bills')
+      await user.click(await screen.findByRole('button', { name: 'Edit Car loan' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Edit bill' })
+      await choose(user, dialog, 'Kind', 'Monthly')
+      await user.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(api.mutations).toHaveLength(1))
+      expect(api.mutations[0].body).toMatchObject({ kind: 'monthly', remainingBalanceCents: null, endDate: null })
+    })
+
+    it('shows an API field error in the dialog', async () => {
+      const user = userEvent.setup()
+      const api = installFakeBillsApi([])
+      renderRoute('/bills')
+      const dialog = await openAddDialog(user)
+      await user.type(field(dialog, 'Name'), 'Car loan')
+      await user.type(field(dialog, 'Amount ($)'), '120')
+      await user.type(field(dialog, 'Due day'), '10')
+      await choose(user, dialog, 'Kind', 'Installment')
+      await user.type(field(dialog, 'Remaining balance ($)'), '50')
+      fireEvent.change(field(dialog, 'End date'), { target: { value: '2027-03-10' } })
+      api.nextError = { status: 400, body: { error: 'endDate: must be a real calendar date written YYYY-MM-DD' } }
+      await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('endDate: must be a real calendar date')
+    })
   })
 })

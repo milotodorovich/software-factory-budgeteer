@@ -12,6 +12,10 @@ export type BillFormValues = {
   half: Half
   payLink: string
   countsTowardLeftover: boolean
+  /** Installment only: dollars as typed, parsed to cents like the amount. */
+  remainingBalance: string
+  /** Installment only: "" or YYYY-MM-DD (a date input's value). */
+  endDate: string
 }
 
 export type BillFormField = keyof BillFormValues
@@ -26,6 +30,8 @@ export const emptyBillForm: BillFormValues = {
   half: 'first',
   payLink: '',
   countsTowardLeftover: true,
+  remainingBalance: '',
+  endDate: '',
 }
 
 export function billToForm(bill: Bill): BillFormValues {
@@ -38,6 +44,8 @@ export function billToForm(bill: Bill): BillFormValues {
     half: bill.half,
     payLink: bill.payLink ?? '',
     countsTowardLeftover: bill.countsTowardLeftover,
+    remainingBalance: bill.remainingBalanceCents === null ? '' : centsToDollarInput(bill.remainingBalanceCents),
+    endDate: bill.endDate ?? '',
   }
 }
 
@@ -55,6 +63,20 @@ export function defaultHalf(dueDay: number): Half {
 
 /** The longest each month can be; Feb 29 is allowed for an annual bill. */
 const MAX_DAY_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+/**
+ * True for a real calendar date written YYYY-MM-DD ("2027-02-30" is not), the
+ * same rule as the API's. Checked on the numbers, so no time zone is involved.
+ */
+export function isIsoDate(text: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return false
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (month < 1 || month > 12 || day < 1) return false
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+  const days = month === 2 ? (leap ? 29 : 28) : MAX_DAY_IN_MONTH[month - 1]
+  return day <= days
+}
 
 export function isHttpUrl(text: string): boolean {
   if (/[\s\x00-\x1f\x7f]/.test(text)) return false
@@ -106,6 +128,21 @@ export function validateBillForm(
     errors.payLink = 'Enter a full web address starting with http:// or https://.'
   }
 
+  let remainingBalanceCents: number | null = null
+  let endDate: string | null = null
+  if (values.kind === 'installment') {
+    remainingBalanceCents = parseDollarsToCents(values.remainingBalance)
+    if (remainingBalanceCents === null) {
+      errors.remainingBalance =
+        values.remainingBalance.trim() === ''
+          ? 'Enter the remaining balance.'
+          : 'Enter a dollar amount of 0 or more, with at most 2 decimal places.'
+    }
+    endDate = values.endDate.trim()
+    if (endDate === '') errors.endDate = 'Enter the end date.'
+    else if (!isIsoDate(endDate)) errors.endDate = 'Enter a real date.'
+  }
+
   if (Object.keys(errors).length > 0) return { ok: false, errors }
 
   return {
@@ -119,6 +156,8 @@ export function validateBillForm(
       half: values.half,
       payLink: payLink === '' ? null : payLink,
       countsTowardLeftover: values.countsTowardLeftover,
+      remainingBalanceCents,
+      endDate,
     },
   }
 }

@@ -24,8 +24,9 @@
   [:map [:error :string]])
 
 (def Kind
-  "The kinds the API accepts today. 'installment' arrives with 0009."
-  [:enum "monthly" "annual"])
+  "A bill's kind: monthly, annual (one due month) or installment (a loan with a
+  remaining balance and an end date)."
+  [:enum "monthly" "annual" "installment"])
 
 (def Half
   [:enum "first" "second"])
@@ -35,12 +36,14 @@
    [:id :int]
    [:name :string]
    [:amountCents [:int {:min 0}]]
-   [:kind [:enum "monthly" "annual" "installment"]]
+   [:kind Kind]
    [:dueDay [:int {:min 1 :max 31}]]
    [:dueMonth [:maybe [:int {:min 1 :max 12}]]]
    [:half Half]
    [:payLink [:maybe :string]]
    [:countsTowardLeftover :boolean]
+   [:remainingBalanceCents [:maybe [:int {:min 0}]]]
+   [:endDate [:maybe :string]]
    [:active :boolean]])
 
 (def ^:private input-fields
@@ -50,7 +53,11 @@
    [:dueDay [:int {:min 1 :max 31}]]
    [:dueMonth {:optional true} [:maybe [:int {:min 1 :max 12}]]]
    [:payLink {:optional true} [:maybe :string]]
-   [:countsTowardLeftover {:optional true} :boolean]])
+   [:countsTowardLeftover {:optional true} :boolean]
+   ;; Installment bills only (required there, null or absent otherwise); the
+   ;; per-kind rules and the real-date check are budgeteer.domain.bill/validate's.
+   [:remainingBalanceCents {:optional true} [:maybe [:int {:min 0}]]]
+   [:endDate {:optional true} [:maybe :string]]])
 
 (def BillInput
   "Create body: half is optional and defaults from dueDay."
