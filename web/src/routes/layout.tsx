@@ -23,6 +23,9 @@ export function Layout() {
             <Link to="/" aria-current={onMonth ? 'page' : undefined} className={cn(navClass(onMonth))}>
               Month
             </Link>
+            <NavLink to="/history" className={({ isActive }) => navClass(isActive)}>
+              History
+            </NavLink>
             <NavLink to="/bills" className={({ isActive }) => navClass(isActive)}>
               Bills
             </NavLink>

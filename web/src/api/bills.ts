@@ -1,4 +1,5 @@
-import { apiGet, apiSend } from './client'
+import { ApiError, apiGet, apiSend } from './client'
+import type { BillStatus } from './months'
 
 export type BillKind = 'monthly' | 'annual'
 export type Half = 'first' | 'second'
@@ -42,4 +43,31 @@ export function archiveBill(id: number): Promise<Bill> {
 
 export function unarchiveBill(id: number): Promise<Bill> {
   return apiSend<Bill>('POST', `/bills/${id}/unarchive`)
+}
+
+/**
+ * A bill's line in one budget month it was copied into: the line's own stored
+ * values (this month's amount, its half even if moved, its current status).
+ */
+export type BillHistoryLine = {
+  /** YYYY-MM */
+  month: string
+  lineId: number
+  amountCents: number
+  half: Half
+  dueDay: number
+  status: BillStatus
+}
+
+/** Body of GET /api/bills/:id/history: the bill and its lines, newest month first. */
+export type BillHistory = { bill: Bill; lines: BillHistoryLine[] }
+
+/** Bill `id` and its line in every budget month, or null for an unknown bill (a 404). */
+export async function getBillHistory(id: number): Promise<BillHistory | null> {
+  try {
+    return await apiGet<BillHistory>(`/bills/${id}/history`)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null
+    throw error
+  }
 }

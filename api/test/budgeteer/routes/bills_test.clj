@@ -232,10 +232,11 @@
 
 (deftest every-route-has-schemas
   (let [endpoints (for [[path data] (reitit/routes (reitit/router bills/routes))
-                        [method m] (select-keys data [:get :post :put])]
+                        [method m] (select-keys data [:get :post :put :patch :delete])]
                     [path method (merge (:parameters data) (:parameters m)) (:responses m)])]
     (is (= #{["/bills" :get] ["/bills" :post] ["/bills/:id" :get] ["/bills/:id" :put]
-             ["/bills/:id/archive" :post] ["/bills/:id/unarchive" :post]}
+             ["/bills/:id/archive" :post] ["/bills/:id/unarchive" :post]
+             ["/bills/:id/history" :get]}
            (set (map (juxt first second) endpoints))))
     (doseq [[path method params responses] endpoints]
       (testing (str method " " path)

@@ -6,9 +6,17 @@
   Handlers are thin: malli coerces the request, budgeteer.domain.bill prepares,
   validates and maps, and budgeteer.db.bills persists. The camelCase JSON keys
   are the malli schema keys; the mapping to snake_case columns lives only in
-  budgeteer.domain.bill."
+  budgeteer.domain.bill.
+
+  GET /api/bills/:id/history (read-only) lists the lines copied from a bill,
+  one per budget month it was copied into, newest first, with each line's own
+  amount, half, due day and status (budgeteer.domain.history)."
   (:require [budgeteer.db.bills :as db]
-            [budgeteer.domain.bill :as bill]))
+            [budgeteer.db.history :as db.history]
+            [budgeteer.domain.bill :as bill]
+            [budgeteer.domain.history :as history]
+            [budgeteer.domain.month :as month]
+            [next.jdbc :as jdbc]))
 
 ;; --- schemas -----------------------------------------------------------------
 
@@ -61,6 +69,21 @@
 (def ListQuery
   [:map [:includeArchived {:optional true} :boolean]])
 
+(def BillHistoryLine
+  "A line copied from the bill, as stored in one budget month."
+  [:map
+   [:month [:re month/ym-regex]]
+   [:lineId :int]
+   [:amountCents [:int {:min 0}]]
+   [:half Half]
+   [:dueDay [:int {:min 1 :max 31}]]
+   [:status (into [:enum] month/statuses)]])
+
+(def BillHistory
+  [:map
+   [:bill Bill]
+   [:lines [:vector BillHistoryLine]]])
+
 ;; --- handlers ----------------------------------------------------------------
 
 (def ^:private not-found
@@ -79,6 +102,19 @@
 
 (defn get-handler [{:keys [datasource parameters]}]
   (bill-or-404 (db/get-bill datasource {:id (get-in parameters [:path :id])}) 200))
+
+(defn history-handler
+  "The bill (as GET /api/bills/:id returns it, archived or not) and its lines in
+  every budget month it was copied into, newest first. Reads only, in one
+  transaction so the bill and its lines are one snapshot."
+  [{:keys [datasource parameters]}]
+  (let [id (get-in parameters [:path :id])]
+    (jdbc/with-transaction [tx datasource]
+      (if-let [row (db/get-bill tx {:id id})]
+        {:status 200
+         :body {:bill  (bill/row->bill row)
+                :lines (history/bill-history (db.history/lines-by-bill tx {:bill_id id}))}}
+        not-found))))
 
 (defn create-handler [{:keys [datasource parameters]}]
   (let [b (bill/prepare-create (:body parameters))]
@@ -137,4 +173,10 @@
     ["/unarchive"
      {:post {:summary   "Unarchive a bill (idempotent)"
              :responses bill-responses
-             :handler   (set-active-handler true)}}]]])
+             :handler   (set-active-handler true)}}]
+    ["/history"
+     {:get {:summary   "A bill's lines in every budget month it was copied into, newest first (read-only)"
+            :responses {200 {:body BillHistory}
+                        400 {:body ErrorBody}
+                        404 {:body ErrorBody}}
+            :handler   history-handler}}]]])
