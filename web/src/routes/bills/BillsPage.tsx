@@ -39,7 +39,9 @@ function BillRow({ bill, onEdit }: { bill: Bill; onEdit: (bill: Bill) => void })
         (archived ? ' bg-muted/50 text-muted-foreground' : '')
       }
     >
-      <div className="min-w-0 flex-1">
+      {/* Mobile: the name and details take the full width, with the amount and
+          actions on the line below. From sm: one row, details shrinking first. */}
+      <div data-slot="details" className="min-w-0 basis-full sm:basis-0 sm:flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{bill.name}</span>
           {bill.kind === 'installment' && <Badge variant="outline">Installment</Badge>}
@@ -68,7 +70,7 @@ function BillRow({ bill, onEdit }: { bill: Bill; onEdit: (bill: Bill) => void })
         </div>
       </div>
       <span className="font-medium tabular-nums">{formatCents(bill.amountCents)}</span>
-      <div className="flex gap-1">
+      <div data-slot="actions" className="ml-auto flex gap-1 sm:ml-0">
         <Button asChild variant="ghost" size="sm">
           <Link to={`/bills/${bill.id}/history`} aria-label={`History of ${bill.name}`}>
             History

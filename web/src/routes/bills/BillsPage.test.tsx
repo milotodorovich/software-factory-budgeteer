@@ -265,4 +265,14 @@ describe('BillsPage', () => {
     renderRoute('/bills')
     expect(await screen.findByText('Balance $0.00 · Ends Dec 31, 2026')).toBeInTheDocument()
   })
+
+  it('on mobile the details take the full row, with the amount and actions wrapping below', async () => {
+    installFakeBillsApi([
+      makeBill({ id: 1, name: 'Car loan', kind: 'installment', remainingBalanceCents: 420000, endDate: '2027-03-10' }),
+    ])
+    renderRoute('/bills')
+    const li = (await screen.findByText('Car loan')).closest('li')!
+    expect(li.querySelector('[data-slot="details"]')).toHaveClass('basis-full', 'sm:basis-0', 'sm:flex-1')
+    expect(li.querySelector('[data-slot="actions"]')).toHaveClass('ml-auto', 'sm:ml-0')
+  })
 })
