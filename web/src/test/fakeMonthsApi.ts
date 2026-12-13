@@ -48,10 +48,13 @@ function body(month: string, stored: StoredMonth): BudgetMonth {
 
 /**
  * Replaces fetch with an in-memory /api/months: GET/POST months, GET one month
- * (404 when absent), and income create/update/delete. A created month starts
- * with `template` lines and no income. Every request is recorded.
+ * (404 when absent), income create/update/delete, and PATCH of a line's status
+ * and/or amount (404 for a line that is not in that month). A created month
+ * starts with `template` lines and no income. Every request is recorded.
  * `nextError` makes the next non-GET fail with that response; `unreachable`
- * makes every request reject like a network failure.
+ * makes every request reject like a network failure. `holdNext()` makes the
+ * next non-GET wait (recorded, but not answered) until its `release()` is
+ * called, to observe the screen before the API answers.
  */
 export function installFakeMonthsApi(
   initial: Record<string, { lines?: Line[]; income?: IncomeEntry[] }> = {},
@@ -65,6 +68,15 @@ export function installFakeMonthsApi(
     nextError: null as null | { status: number; body: unknown },
     unreachable: false,
     nextId: 1000,
+    held: null as null | Promise<void>,
+    /** Holds the next non-GET until the returned release() is called. */
+    holdNext() {
+      let release!: () => void
+      api.held = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { release }
+    },
     get mutations() {
       return api.requests.filter((r) => r.method !== 'GET')
     },
@@ -75,6 +87,11 @@ export function installFakeMonthsApi(
     const reqBody = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
     api.requests.push({ method, url, body: reqBody })
 
+    if (method !== 'GET' && api.held) {
+      const held = api.held
+      api.held = null
+      await held
+    }
     if (api.unreachable) throw new TypeError('Failed to fetch')
     if (method !== 'GET' && api.nextError) {
       const { status, body: errorBody } = api.nextError
@@ -91,6 +108,19 @@ export function installFakeMonthsApi(
       if (api.months[ym]) return jsonResponse(409, { error: `budget month ${ym} already exists` })
       api.months[ym] = { lines: template.map((l) => ({ ...l })), income: [] }
       return jsonResponse(201, body(ym, api.months[ym]))
+    }
+
+    const lineMatch = pathname.match(/^\/api\/months\/([^/]+)\/lines\/(\d+)$/)
+    if (lineMatch && method === 'PATCH') {
+      const stored = api.months[lineMatch[1]]
+      if (!stored) return jsonResponse(404, { error: 'budget month not found' })
+      const index = stored.lines.findIndex((l) => l.id === Number(lineMatch[2]))
+      if (index < 0) return jsonResponse(404, { error: 'budget line not found' })
+      const line = { ...stored.lines[index] }
+      if (reqBody.status !== undefined) line.status = reqBody.status
+      if (reqBody.amountCents !== undefined) line.amountCents = reqBody.amountCents
+      stored.lines[index] = line
+      return jsonResponse(200, line)
     }
 
     const match = pathname.match(/^\/api\/months\/([^/]+)(?:\/income(?:\/(\d+))?)?$/)

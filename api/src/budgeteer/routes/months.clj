@@ -1,6 +1,7 @@
 (ns budgeteer.routes.months
   "Budget months under /api/months: list, create (copying the active bills and
-  prefilling income), read with totals, and income entry create/update/delete.
+  prefilling income), read with totals, income entry create/update/delete, and
+  the pay run's line update (status and this month's amount).
 
   Handlers are thin: malli coerces the request, budgeteer.domain.month owns every
   rule (which bills are copied, the prefill source, totals, order, mapping), and
@@ -25,6 +26,9 @@
    [:incomeCents :int]
    [:leftoverCents :int]])
 
+(def LineStatus
+  [:enum "due" "submitted" "paid"])
+
 (def Line
   [:map
    [:id :int]
@@ -35,7 +39,7 @@
    [:half Half]
    [:payLink [:maybe :string]]
    [:countsTowardLeftover :boolean]
-   [:status [:enum "due" "submitted" "paid"]]])
+   [:status LineStatus]])
 
 (def Income
   [:map
@@ -74,10 +78,24 @@
    [:amountCents [:int {:min 0}]]
    [:label {:optional true} [:maybe :string]]])
 
+(def LinePatch
+  "A line's status and/or its amount for this month only. Any status can be set
+  from any other (stepping back is allowed). Unknown keys such as name or half
+  are stripped by coercion, never applied, so a body with neither field is 400."
+  [:and
+   [:map
+    [:status {:optional true} LineStatus]
+    [:amountCents {:optional true} [:int {:min 0}]]]
+   [:fn {:error/message "should have status or amountCents"}
+    (fn [m] (or (contains? m :status) (contains? m :amountCents)))]])
+
 (def YmPath
   [:map [:ym YearMonth]])
 
 (def IncomePath
+  [:map [:ym YearMonth] [:id :int]])
+
+(def LinePath
   [:map [:ym YearMonth] [:id :int]])
 
 ;; --- reading -----------------------------------------------------------------
@@ -87,6 +105,9 @@
 
 (def ^:private income-not-found
   {:status 404 :body {:error "income entry not found"}})
+
+(def ^:private line-not-found
+  {:status 404 :body {:error "budget line not found"}})
 
 (defn- load-month-body
   "The month body for stored month `row`, read through `db-spec`."
@@ -181,6 +202,17 @@
         {:status 204}
         income-not-found))))
 
+;; --- lines (pay run) ---------------------------------------------------------
+
+(defn update-line-handler [{:keys [datasource parameters] :as request}]
+  (with-month request
+    (fn [{:keys [id]}]
+      (if-let [row (db/update-line! datasource
+                                    (month/line-patch->row id (get-in parameters [:path :id])
+                                                           (:body parameters)))]
+        {:status 200 :body (month/row->line row)}
+        line-not-found))))
+
 ;; --- routes ------------------------------------------------------------------
 
 (def routes
@@ -223,4 +255,12 @@
                :responses {204 {}
                            400 {:body ErrorBody}
                            404 {:body ErrorBody}}
-               :handler   delete-income-handler}}]]])
+               :handler   delete-income-handler}}]
+    ["/lines/:id"
+     {:parameters {:path LinePath}
+      :patch {:summary    "Pay run: set a line's status and/or its amount for this month only"
+              :parameters {:body LinePatch}
+              :responses  {200 {:body Line}
+                           400 {:body ErrorBody}
+                           404 {:body ErrorBody}}
+              :handler    update-line-handler}}]]])

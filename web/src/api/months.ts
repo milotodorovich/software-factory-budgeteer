@@ -48,6 +48,14 @@ export type BudgetMonth = {
 export type IncomeInput = { half: Half; amountCents: number; label: string | null }
 export type IncomeUpdate = { amountCents: number; label: string | null }
 
+/**
+ * A pay-run change to one line: its bill status, its amount for this month only
+ * (the recurring bill's default amount never changes), or both.
+ */
+export type LinePatch =
+  | { status: BillStatus; amountCents?: number }
+  | { status?: BillStatus; amountCents: number }
+
 /** Every stored budget month (YYYY-MM), newest first. */
 export async function listMonths(): Promise<string[]> {
   const { months } = await apiGet<{ months: string[] }>('/months')
@@ -80,4 +88,9 @@ export function updateIncome(ym: string, id: number, input: IncomeUpdate): Promi
 /** Removes an income entry. The API answers 204 with no body. */
 export async function deleteIncome(ym: string, id: number): Promise<void> {
   await apiSend<undefined>('DELETE', `/months/${ym}/income/${id}`)
+}
+
+/** Sets a line's status and/or this month's amount; answers the updated line. */
+export function updateLine(ym: string, id: number, patch: LinePatch): Promise<Line> {
+  return apiSend<Line>('PATCH', `/months/${ym}/lines/${id}`, patch)
 }

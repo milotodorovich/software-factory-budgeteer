@@ -8,6 +8,7 @@ import {
   getMonth,
   listMonths,
   updateIncome,
+  updateLine,
   type BudgetMonth,
 } from './months'
 
@@ -91,5 +92,27 @@ describe('months API functions', () => {
     const fetchMock = stubFetch(new Response(null, { status: 204 }))
     await expect(deleteIncome('2026-12', 3)).resolves.toBeUndefined()
     expect(call(fetchMock)).toMatchObject({ url: '/api/months/2026-12/income/3', method: 'DELETE', body: undefined })
+  })
+
+  it('updateLine PATCHes status and/or amount to /api/months/:ym/lines/:id', async () => {
+    const line = {
+      id: 7, billId: 2, name: 'Card', amountCents: 12345, dueDay: 5, half: 'first',
+      payLink: null, countsTowardLeftover: true, status: 'submitted',
+    }
+    for (const patch of [{ status: 'submitted' as const }, { amountCents: 12345 }, { status: 'paid' as const, amountCents: 0 }]) {
+      const fetchMock = stubFetch(jsonResponse(200, line))
+      await expect(updateLine('2026-12', 7, patch)).resolves.toEqual(line)
+      const c = call(fetchMock)
+      expect(c).toMatchObject({ url: '/api/months/2026-12/lines/7', method: 'PATCH' })
+      expect(JSON.parse(c.body!)).toEqual(patch)
+    }
+  })
+
+  it('updateLine throws the API error message', async () => {
+    stubFetch(jsonResponse(404, { error: 'budget line not found' }))
+    const error = await updateLine('2026-12', 99, { status: 'paid' }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).message).toBe('budget line not found')
+    expect((error as ApiError).status).toBe(404)
   })
 })

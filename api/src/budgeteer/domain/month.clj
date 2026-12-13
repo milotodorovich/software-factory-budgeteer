@@ -119,6 +119,44 @@
   [input]
   (assoc input :label (bill/blank->nil (:label input))))
 
+;; --- pay run: line status and month-only amount --------------------------------
+
+(def statuses
+  "A line's bill status, in pay-run order: due (red) -> submitted (orange) ->
+  paid (green). The API lets any status be set from any other, so the owner can
+  step back to correct a mistake; next-status and prev-status name the usual
+  one-step moves."
+  ["due" "submitted" "paid"])
+
+(defn next-status
+  "The status after `status`: \"due\" -> \"submitted\" -> \"paid\"; nil after
+  \"paid\" (or for an unknown status)."
+  [status]
+  (case status
+    "due"       "submitted"
+    "submitted" "paid"
+    nil))
+
+(defn prev-status
+  "The status before `status`: \"paid\" -> \"submitted\" -> \"due\"; nil before
+  \"due\" (or for an unknown status)."
+  [status]
+  (case status
+    "paid"      "submitted"
+    "submitted" "due"
+    nil))
+
+(defn line-patch->row
+  "A PATCH /api/months/:ym/lines/:id body (already checked by malli: an allowed
+  :status and/or a non-negative integer :amountCents) to the parameters of
+  update-line!. An absent field is nil, which keeps the stored value. Only the
+  line's status and this month's amount can change; the source bill never does."
+  [budget-month-id line-id patch]
+  {:budget_month_id budget-month-id
+   :id              line-id
+   :status          (:status patch)
+   :amount_cents    (:amountCents patch)})
+
 ;; --- totals --------------------------------------------------------------------------
 
 (defn- sum [xs] (reduce + 0 xs))

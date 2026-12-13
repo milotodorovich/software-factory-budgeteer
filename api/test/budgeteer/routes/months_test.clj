@@ -3,7 +3,7 @@
   (:require [budgeteer.db :as db]
             [budgeteer.db.months :as db.months]
             [budgeteer.routes.months :as months]
-            [budgeteer.test-system :as ts :refer [http-delete http-get http-post http-put with-system]]
+            [budgeteer.test-system :as ts :refer [http-delete http-get http-patch http-post http-put with-system]]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [malli.core :as m]
@@ -274,11 +274,11 @@
 
 (deftest every-route-has-schemas
   (let [endpoints (for [[path data] (reitit/routes (reitit/router months/routes))
-                        [method m] (select-keys data [:get :post :put :delete])]
+                        [method m] (select-keys data [:get :post :put :patch :delete])]
                     [path method (merge (:parameters data) (:parameters m)) (:responses m)])]
     (is (= #{["/months" :get] ["/months" :post] ["/months/:ym" :get]
              ["/months/:ym/income" :post] ["/months/:ym/income/:id" :put]
-             ["/months/:ym/income/:id" :delete]}
+             ["/months/:ym/income/:id" :delete] ["/months/:ym/lines/:id" :patch]}
            (set (map (juxt first second) endpoints))))
     (doseq [[path method params responses] endpoints]
       (testing (str method " " path)
@@ -288,8 +288,174 @@
         (when (str/includes? path ":ym")
           (is (some? (:path params)) "path has a schema")
           (is (some? (get-in responses [404 :body])) "documents its 404"))
-        (when (#{:post :put} method)
+        (when (#{:post :put :patch} method)
           (is (some? (:body params)) "body has a schema"))))))
+
+;; --- pay run: PATCH /api/months/:ym/lines/:id -------------------------------
+
+(defn- line-named [body name]
+  (first (filter #(= name (:name %)) (all-lines body))))
+
+(defn- line-path [ym id]
+  (str "/api/months/" ym "/lines/" id))
+
+(defn- pay-run-fixture!
+  "Bills in both halves (one not counted toward leftover), income, and month
+  2026-12. Returns the month body."
+  [sys]
+  (create-bill! sys rent)
+  (create-bill! sys (assoc rent :name "Card" :amountCents 4599 :dueDay 5))
+  (create-bill! sys (assoc rent :name "Savings" :amountCents 20000 :dueDay 6
+                           :countsTowardLeftover false))
+  (create-bill! sys (assoc rent :name "Phone" :amountCents 6000 :dueDay 20))
+  (create-month! sys "2026-12")
+  (add-income! sys "2026-12" {:half "first" :amountCents 250000})
+  (add-income! sys "2026-12" {:half "second" :amountCents 10000})
+  (:json (http-get sys "/api/months/2026-12")))
+
+(deftest line-status-round-trip
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          rent*  (line-named before "Rent")
+          path   (line-path "2026-12" (:id rent*))
+          step!  (fn [status]
+                   (let [r (http-patch sys path {:status status})]
+                     (is (= 200 (:status r)) status)
+                     (is (m/validate months/Line (:json r)) "response matches the Line schema")
+                     (is (= (assoc rent* :status status) (:json r)) "only the status changed")
+                     (is (= status (:status (line-named (:json (http-get sys "/api/months/2026-12")) "Rent"))))))]
+      (testing "due -> submitted -> paid"
+        (step! "submitted")
+        (step! "paid"))
+      (testing "stepping back, and any status from any other"
+        (step! "submitted")
+        (step! "due")
+        (step! "paid")
+        (step! "due"))
+      (testing "status never changes totals or other lines"
+        (http-patch sys path {:status "paid"})
+        (let [after (:json (http-get sys "/api/months/2026-12"))]
+          (is (= (:totals before) (:totals after)))
+          (is (= (map #(dissoc % :status) (all-lines before))
+                 (map #(dissoc % :status) (all-lines after))))
+          (is (= ["paid" "due" "due" "due"] (map :status (all-lines after)))))))))
+
+(deftest line-update-sets-updated-at
+  (with-system [sys (ts/temp-db-path)]
+    (let [body  (pay-run-fixture! sys)
+          id    (:id (line-named body "Rent"))
+          ds    (get-in sys [:database :datasource])
+          row   (fn [] (first (filter #(= id (:id %)) (db.months/lines-by-month ds {:budget_month_id 1}))))
+          r0    (row)]
+      (is (= (:created_at r0) (:updated_at r0)))
+      (Thread/sleep 20)
+      (is (= 200 (:status (http-patch sys (line-path "2026-12" id) {:status "submitted"}))))
+      (is (pos? (compare (:updated_at (row)) (:updated_at r0))) "updated_at moved forward")
+      (is (= (:created_at r0) (:created_at (row)))))))
+
+(deftest line-amount-is-for-this-month-only
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          card   (line-named before "Card")
+          r      (http-patch sys (line-path "2026-12" (:id card)) {:amountCents 12345})]
+      (testing "200 with the new amount, nothing else changed"
+        (is (= 200 (:status r)))
+        (is (m/validate months/Line (:json r)))
+        (is (= (assoc card :amountCents 12345) (:json r))))
+      (testing "half and month totals are recomputed"
+        (is (= {:billsCents 174599 :countedCents 154599 :incomeCents 250000 :leftoverCents 95401}
+               (get-in before [:halves :first :totals])))
+        (let [after (:json (http-get sys "/api/months/2026-12"))]
+          (is (= 12345 (:amountCents (line-named after "Card"))))
+          (is (= {:billsCents 182345 :countedCents 162345 :incomeCents 250000 :leftoverCents 87655}
+                 (get-in after [:halves :first :totals])))
+          (is (= (get-in before [:halves :second :totals]) (get-in after [:halves :second :totals])))
+          (is (= {:billsCents 188345 :countedCents 168345 :incomeCents 260000 :leftoverCents 91655}
+                 (:totals after)))))
+      (testing "a line not counted toward leftover changes billsCents only"
+        (let [savings (line-named before "Savings")]
+          (is (= 200 (:status (http-patch sys (line-path "2026-12" (:id savings)) {:amountCents 0}))))
+          (is (= {:billsCents 162345 :countedCents 162345 :incomeCents 250000 :leftoverCents 87655}
+                 (get-in (http-get sys "/api/months/2026-12") [:json :halves :first :totals])))))
+      (testing "the source bill keeps its default amount"
+        (let [bills (get-in (http-get sys "/api/bills") [:json :bills])]
+          (is (= 4599 (:amountCents (first (filter #(= (:billId card) (:id %)) bills)))))
+          (is (= 20000 (:amountCents (first (filter #(= "Savings" (:name %)) bills)))))))
+      (testing "a budget month created later copies the default amount"
+        (let [jan (create-month! sys "2027-01")]
+          (is (= 4599 (:amountCents (line-named jan "Card"))))
+          (is (= 20000 (:amountCents (line-named jan "Savings"))))))
+      (testing "other months are untouched"
+        (is (= 4599 (:amountCents (line-named (:json (http-get sys "/api/months/2027-01")) "Card"))))))))
+
+(deftest line-status-and-amount-together
+  (with-system [sys (ts/temp-db-path)]
+    (let [card (line-named (pay-run-fixture! sys) "Card")
+          r    (http-patch sys (line-path "2026-12" (:id card)) {:status "submitted" :amountCents 777})]
+      (is (= 200 (:status r)))
+      (is (= (assoc card :status "submitted" :amountCents 777) (:json r)))
+      (is (= (:json r) (line-named (:json (http-get sys "/api/months/2026-12")) "Card"))))))
+
+(deftest unknown-keys-are-ignored
+  (with-system [sys (ts/temp-db-path)]
+    (let [card (line-named (pay-run-fixture! sys) "Card")
+          r    (http-patch sys (line-path "2026-12" (:id card))
+                           {:status "paid" :name "Hacked" :half "second" :dueDay 30
+                            :payLink "https://evil.example.com" :countsTowardLeftover false
+                            :billId 99 :id 1234})]
+      (is (= 200 (:status r)))
+      (is (= (assoc card :status "paid") (:json r)))
+      (is (= (assoc card :status "paid") (line-named (:json (http-get sys "/api/months/2026-12")) "Card"))))))
+
+(deftest bad-line-patches-are-400
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          card   (line-named before "Card")
+          path   (line-path "2026-12" (:id card))]
+      (doseq [body [{:status "cleared"} {:status ""} {:status 1} {:status nil} {:status "PAID"}
+                    {:amountCents -1} {:amountCents 12.5} {:amountCents "100"} {:amountCents nil}
+                    {:amountCents 5.0} {:status "paid" :amountCents -1} {:status "nope" :amountCents 1}
+                    {} {:name "Card 2"} {:half "second" :dueDay 3} [1 2] "\"paid\""]]
+        (testing (pr-str body)
+          (let [r (http-patch sys path body)]
+            (is (= 400 (:status r)))
+            (is (json-error? r)))))
+      (testing "malformed JSON"
+        (is (= 400 (:status (http-patch sys path "{nope")))))
+      (testing "the errors name the field"
+        (is (str/includes? (get-in (http-patch sys path {:status "cleared"}) [:json :error]) "status"))
+        (is (str/includes? (get-in (http-patch sys path {:amountCents -1}) [:json :error]) "amountCents"))
+        (is (str/includes? (get-in (http-patch sys path {}) [:json :error]) "status or amountCents")))
+      (testing "a malformed ym or id"
+        (let [r (http-patch sys (line-path "2026-13" (:id card)) {:status "paid"})]
+          (is (= 400 (:status r)))
+          (is (json-error? r)))
+        (is (= 400 (:status (http-patch sys "/api/months/2026-12/lines/abc" {:status "paid"})))))
+      (is (= before (:json (http-get sys "/api/months/2026-12"))) "nothing changed"))))
+
+(deftest line-patch-404s
+  (with-system [sys (ts/temp-db-path)]
+    (let [dec  (pay-run-fixture! sys)
+          card (line-named dec "Card")
+          nov  (create-month! sys "2026-11")]
+      (testing "a month that is not stored"
+        (let [r (http-patch sys (line-path "2027-05" (:id card)) {:status "paid"})]
+          (is (= 404 (:status r)))
+          (is (= {:error "budget month not found"} (:json r)))))
+      (testing "an unknown line"
+        (let [r (http-patch sys (line-path "2026-12" 9999) {:status "paid"})]
+          (is (= 404 (:status r)))
+          (is (= {:error "budget line not found"} (:json r)))))
+      (testing "a line of another month"
+        (let [r (http-patch sys (line-path "2026-11" (:id card)) {:status "paid" :amountCents 1})]
+          (is (= 404 (:status r)))
+          (is (= {:error "budget line not found"} (:json r))))
+        (let [nov-card (line-named nov "Card")
+              r        (http-patch sys (line-path "2026-12" (:id nov-card)) {:status "paid"})]
+          (is (= 404 (:status r)))
+          (is (= {:error "budget line not found"} (:json r)))))
+      (is (= dec (:json (http-get sys "/api/months/2026-12"))) "December unchanged")
+      (is (= nov (:json (http-get sys "/api/months/2026-11"))) "November unchanged"))))
 
 (deftest months-migration-rolls-back
   (with-system [sys (ts/temp-db-path)]

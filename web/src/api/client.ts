@@ -55,7 +55,7 @@ export function apiGet<T>(path: string): Promise<T> {
  * JSON response (undefined for a 204). Non-2xx responses throw ApiError carrying
  * the API's `error`.
  */
-export function apiSend<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<T> {
+export function apiSend<T>(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const init: RequestInit = { method, headers }
   if (body !== undefined) {

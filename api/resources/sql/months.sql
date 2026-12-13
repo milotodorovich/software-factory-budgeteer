@@ -56,3 +56,16 @@ RETURNING *;
 -- :doc Deletes entry :id of budget month :budget_month_id; returns rows deleted (0 or 1).
 DELETE FROM income_entries
 WHERE id = :id AND budget_month_id = :budget_month_id;
+
+-- :name update-line! :<! :1
+-- :doc Sets the status and/or the amount of line :id in budget month
+-- :budget_month_id and returns it, or nil if that month has no such line. A nil
+-- :status or :amount_cents keeps the stored value (see
+-- budgeteer.domain.month/line-patch->row). Only this month's line changes: the
+-- source bill and other months are never touched.
+UPDATE budget_lines
+SET status = COALESCE(:status, status),
+    amount_cents = COALESCE(:amount_cents, amount_cents),
+    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+WHERE id = :id AND budget_month_id = :budget_month_id
+RETURNING *;

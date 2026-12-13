@@ -1,11 +1,12 @@
-import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { ArrowDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
-import { currentYm, isYm, nextYm, prevYm, ymLabel } from '@/lib/month'
+import type { Half } from '@/api/bills'
+import { currentHalf, currentYm, isYm, nextYm, prevYm, ymLabel } from '@/lib/month'
 import { NotFoundPage } from '../not-found/NotFoundPage'
-import { HALVES, HalfSection } from './HalfSection'
+import { HALVES, HalfSection, halfSectionId } from './HalfSection'
 import { TotalsBlock } from './TotalsBlock'
 import { useCreateMonth, useMonth } from './useMonth'
 
@@ -27,6 +28,42 @@ function MonthNav({ ym }: { ym: string }) {
         </Link>
       </Button>
     </nav>
+  )
+}
+
+/**
+ * The half whose pay run is current, when `ym` is the browser's current month
+ * (the first half on days 1-15, the second from the 16th); otherwise null.
+ */
+function currentPayRunHalf(ym: string): Half | null {
+  const today = new Date()
+  return ym === currentYm(today) ? currentHalf(today) : null
+}
+
+/**
+ * "Go to current pay run": jumps to (scrolls to and focuses) the current half's
+ * section. Shown only for the current month once it is stored.
+ */
+function CurrentPayRunLink({ ym }: { ym: string }) {
+  const { data: month } = useMonth(ym)
+  const half = currentPayRunHalf(ym)
+  if (!half || !month) return null
+  const id = halfSectionId(half)
+  return (
+    <Button asChild variant="outline" size="sm">
+      <a
+        href={`#${id}`}
+        onClick={(event) => {
+          event.preventDefault()
+          const target = document.getElementById(id)
+          target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+          target?.focus({ preventScroll: true })
+        }}
+      >
+        <ArrowDownIcon aria-hidden="true" />
+        Go to current pay run
+      </a>
+    </Button>
   )
 }
 
@@ -84,7 +121,9 @@ function MonthContent({ ym }: { ym: string }) {
       </p>
     )
   }
-  if (isError) {
+  // A failed refetch (say the API stopped during a pay run) keeps showing the
+  // month already loaded; only a month that never loaded shows this alert.
+  if (isError && month === undefined) {
     return (
       <ErrorAlert
         message="Could not load the budget month."
@@ -96,10 +135,19 @@ function MonthContent({ ym }: { ym: string }) {
   }
   if (month === null) return <AbsentMonth ym={ym} />
 
+  const current = currentPayRunHalf(ym)
   return (
     <div className="space-y-8">
       {HALVES.map(({ half, title, paidFrom }) => (
-        <HalfSection key={half} ym={ym} half={half} title={title} paidFrom={paidFrom} body={month.halves[half]} />
+        <HalfSection
+          key={half}
+          ym={ym}
+          half={half}
+          title={title}
+          paidFrom={paidFrom}
+          body={month.halves[half]}
+          current={half === current}
+        />
       ))}
       <section aria-labelledby="month-totals" className="space-y-2">
         <h2 id="month-totals" className="text-base font-semibold">
@@ -128,7 +176,10 @@ export function MonthPage() {
           <h1 className="text-2xl font-semibold tracking-tight">{ymLabel(ym)}</h1>
           <p className="text-sm text-muted-foreground">Budget month</p>
         </div>
-        <MonthNav ym={ym} />
+        <div className="flex flex-wrap items-center gap-2">
+          <CurrentPayRunLink ym={ym} />
+          <MonthNav ym={ym} />
+        </div>
       </div>
       <MonthContent key={ym} ym={ym} />
     </div>
