@@ -28,6 +28,7 @@ function apiOrder(a: Bill, b: Bill) {
   return (
     halfRank[a.half] - halfRank[b.half] ||
     a.dueDay - b.dueDay ||
+    b.amountCents - a.amountCents ||
     a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
     a.id - b.id
   )

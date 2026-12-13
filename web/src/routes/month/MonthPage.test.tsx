@@ -1226,3 +1226,79 @@ describe('MonthPage zero amounts', () => {
     ])
   })
 })
+
+describe('MonthPage line order', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 12, 9, 30))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function row(name: string) {
+    return within(screen.getByText(name).closest('li')!)
+  }
+
+  function lineNames(title: string) {
+    return within(screen.getByRole('list', { name: `${title} bills` }))
+      .getAllByRole('listitem')
+      .map((li) => li.querySelector('.col-start-2 span span')?.textContent)
+  }
+
+  const lines = [
+    makeLine({ id: 1, name: 'Water', amountCents: 1000, dueDay: 5 }),
+    makeLine({ id: 2, name: 'Power', amountCents: 2000, dueDay: 5 }),
+    makeLine({ id: 3, name: 'Gym', amountCents: 5000, dueDay: 1 }),
+    makeLine({ id: 4, name: 'Rent', amountCents: 150000, dueDay: 1 }),
+    makeLine({ id: 5, name: 'Banana', amountCents: 1000, dueDay: 7 }),
+    makeLine({ id: 6, name: 'apple', amountCents: 1000, dueDay: 7 }),
+    makeLine({ id: 7, billId: null, name: 'Gift', amountCents: 1500, dueDay: 5 }),
+    makeLine({ id: 8, name: 'Internet', amountCents: 3000, dueDay: 20, half: 'second' }),
+    makeLine({ id: 9, name: 'Domain', amountCents: 100, dueDay: 15, half: 'second' }),
+  ]
+
+  it('orders each half by due day, then amount (largest first), then name ignoring case', async () => {
+    installFakeMonthsApi({ '2026-12': { lines } })
+    renderRoute('/')
+    await screen.findByText('Rent')
+
+    expect(lineNames('First half')).toEqual(['Rent', 'Gym', 'Power', 'Gift', 'Water', 'apple', 'Banana'])
+    expect(lineNames('Second half')).toEqual(['Domain', 'Internet'])
+  })
+
+  it('after an amount edit is saved, the line moves to its new place among lines with the same due day', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Water')
+
+    await user.click(row('Water').getByRole('button', { name: 'Edit amount for Water' }))
+    const form = within(screen.getByRole('form', { name: 'Edit amount for Water' }))
+    await user.clear(form.getByLabelText('Amount this month'))
+    await user.type(form.getByLabelText('Amount this month'), '30{Enter}')
+
+    await waitFor(() =>
+      expect(lineNames('First half')).toEqual(['Rent', 'Gym', 'Water', 'Power', 'Gift', 'apple', 'Banana']),
+    )
+    expect(row('Water').getByText('$30.00')).toBeInTheDocument()
+    expect(api.mutations).toEqual([{ method: 'PATCH', url: '/api/months/2026-12/lines/1', body: { amountCents: 3000 } }])
+  })
+
+  it('a status change is optimistic and does not reorder anything', async () => {
+    const api = installFakeMonthsApi({ '2026-12': { lines } })
+    const user = userEvent.setup()
+    renderRoute('/')
+    await screen.findByText('Rent')
+    const before = lineNames('First half')
+
+    const hold = api.holdNext()
+    await user.click(row('Gift').getByRole('button', { name: 'Mark Gift submitted' }))
+    expect(row('Gift').getByRole('button', { name: 'Mark Gift paid' })).toHaveClass('bg-status-submitted')
+    expect(lineNames('First half')).toEqual(before)
+
+    hold.release()
+    await waitFor(() => expect(api.months['2026-12'].lines[6].status).toBe('submitted'))
+    expect(lineNames('First half')).toEqual(before)
+  })
+})

@@ -59,12 +59,23 @@ function totals(lines: Line[], income: IncomeEntry[]): Totals {
   }
 }
 
+// Same rule as budgeteer.domain.month/line-sort-key: due day, then amount
+// (largest first), then name ignoring case, then id.
+function lineOrder(a: Line, b: Line) {
+  return (
+    a.dueDay - b.dueDay ||
+    b.amountCents - a.amountCents ||
+    a.name.toLowerCase().localeCompare(b.name.toLowerCase()) ||
+    a.id - b.id
+  )
+}
+
 function body(month: string, stored: StoredMonth, loans: Loans): BudgetMonth {
   const half = (h: Half): HalfBody => {
     const lines = stored.lines
       .filter((l) => l.half === h)
       .map((l) => withInstallment(l, loans))
-      .sort((a, b) => a.dueDay - b.dueDay || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id - b.id)
+      .sort(lineOrder)
     const income = stored.income.filter((e) => e.half === h).sort((a, b) => a.id - b.id)
     return { lines, income, totals: totals(lines, income) }
   }

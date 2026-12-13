@@ -150,10 +150,13 @@
 (def ^:private half-rank {"first" 0 "second" 1})
 
 (defn sort-key
-  "Bills sort by half (first, then second), then due day, then name ignoring
-  case, then id."
-  [{:keys [half dueDay name id]}]
-  [(half-rank half 2) dueDay (str/lower-case (or name "")) id])
+  "Bills sort by half (first, then second), then due day, then default amount
+  with the largest first, then name ignoring case, then id. Every kind uses the
+  same key: an annual bill sorts by its dueDay (dueMonth is ignored) and an
+  installment bill by its amountCents (not its remaining balance). Amounts are
+  validated non-negative; a missing amount counts as 0."
+  [{:keys [half dueDay amountCents name id]}]
+  [(half-rank half 2) dueDay (- (or amountCents 0)) (str/lower-case (or name "")) id])
 
 (defn sort-bills
   "The bills in list order (see sort-key), as a vector."
