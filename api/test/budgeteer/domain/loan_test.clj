@@ -165,3 +165,21 @@
   (is (nil? (loan/line-installment (assoc unpaid :bill-kind "monthly"))))
   (is (nil? (loan/line-installment (assoc unpaid :bill-kind "annual"))))
   (is (nil? (loan/line-installment (assoc unpaid :bill-kind nil :bill-balance nil))) "one-off"))
+
+;; --- 0012: zero amounts ---------------------------------------------------------
+
+(deftest a-zero-payment-leaves-the-balance-alone
+  (is (= {:applied 0 :balance 420000 :balance-after 420000} (loan/pay 420000 0)))
+  (is (= {:applied 0 :balance 0 :balance-after 0} (loan/pay 0 0)))
+  (is (= {:balance 420000 :applied 0 :balance-after 420000}
+         (loan/status-change "submitted" "paid" 420000 0 nil)))
+  (is (= {:balance 420000 :applied nil :balance-after nil}
+         (loan/status-change "paid" "due" 420000 0 0)))
+  (testing "a $0.00 line is not shown as capped"
+    (is (= {:paymentCents 0 :balanceAfterCents 420000 :capped false}
+           (loan/line-installment {:bill-kind "installment" :bill-balance 420000 :status "due" :amount 0})))
+    (is (= {:paymentCents 0 :balanceAfterCents 0 :capped false}
+           (loan/line-installment {:bill-kind "installment" :bill-balance 0 :status "due" :amount 0}))))
+  (testing "an unpaid line can change to and from 0"
+    (is (loan/amount-change-allowed? "due" nil 12000 0))
+    (is (loan/amount-change-allowed? "submitted" nil 0 12000))))

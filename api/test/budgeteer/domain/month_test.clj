@@ -385,3 +385,32 @@
     (is (= 156000 (get-in after [:halves :first :totals :billsCents])))
     (is (= 10000 (get-in after [:halves :second :totals :leftoverCents])))
     (is (= (:totals before) (:totals after)) "the month total is unchanged")))
+
+;; --- 0012: zero amounts ---------------------------------------------------------
+
+(deftest line-patch-keeps-an-explicit-zero-amount
+  ;; 0 is a value, not "absent": only nil keeps the stored amount.
+  (is (= {:budget_month_id 4 :id 9 :status nil :amount_cents 0}
+         (month/line-patch->row 4 9 {:amountCents 0})))
+  (is (zero? (:amount_cents (month/line-patch->row 4 9 {:amountCents 0})))))
+
+(deftest a-zero-line-adds-nothing-to-the-totals
+  (let [lines  [{:amountCents 150000 :countsTowardLeftover true}
+                {:amountCents 0 :countsTowardLeftover true}
+                {:amountCents 0 :countsTowardLeftover false}]
+        income [{:amountCents 200000} {:amountCents 0}]]
+    (is (= {:billsCents 150000 :countedCents 150000 :incomeCents 200000 :leftoverCents 50000}
+           (month/half-totals lines income)))
+    (is (= {:billsCents 0 :countedCents 0 :incomeCents 0 :leftoverCents 0}
+           (month/half-totals [{:amountCents 0 :countsTowardLeftover true}] [{:amountCents 0}])))
+    (is (= {:billsCents 150000 :countedCents 150000 :incomeCents 200000 :leftoverCents 50000}
+           (month/month-totals (month/half-totals lines income)
+                               (month/half-totals [{:amountCents 0 :countsTowardLeftover true}] []))))))
+
+(deftest a-zero-bill-is-copied-as-a-due-zero-line
+  (doseq [b [(bill {:amountCents 0})
+             (loan-bill {:amountCents 0})
+             (loan-bill {:amountCents 0 :remainingBalanceCents 0})]]
+    (let [[line] (month/copy-bills [b] "2026-12")]
+      (is (= 0 (:amountCents line)) (:kind b))
+      (is (= "due" (:status line)) (:kind b)))))

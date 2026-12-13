@@ -515,6 +515,26 @@ describe('BillDialog zero amounts', () => {
     ])
   })
 
+  it('an Installment bill accepts $0.00 for Amount and Remaining balance; neither has a 0.00 placeholder', async () => {
+    const user = userEvent.setup()
+    const api = installFakeBillsApi([])
+    renderRoute('/bills')
+    const dialog = await openAddDialog(user)
+
+    await user.type(field(dialog, 'Name'), 'Paid-off card')
+    await user.type(field(dialog, 'Amount ($)'), '0.00')
+    await choose(user, dialog, 'Kind', 'Installment')
+    expect(field(dialog, 'Remaining balance ($)')).not.toHaveAttribute('placeholder', expect.stringMatching(/0\.00/))
+    await user.type(field(dialog, 'Remaining balance ($)'), '0')
+    fireEvent.change(field(dialog, 'End date'), { target: { value: '2027-03-10' } })
+    await user.type(field(dialog, 'Due day'), '10')
+    await user.click(within(dialog).getByRole('button', { name: 'Save bill' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(api.mutations).toHaveLength(1)
+    expect(api.mutations[0].body).toMatchObject({ kind: 'installment', amountCents: 0, remainingBalanceCents: 0 })
+  })
+
   it('a cleared Amount on edit is not $0.00: it shows Enter an amount. and sends nothing', async () => {
     const user = userEvent.setup()
     const api = installFakeBillsApi([makeBill({ id: 3, name: 'Card', amountCents: 4599 })])

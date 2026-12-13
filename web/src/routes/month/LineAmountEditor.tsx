@@ -59,7 +59,6 @@ export function LineAmountEditor({ ym, line, onDone }: { ym: string; line: Line;
           aria-invalid={showError || undefined}
           aria-describedby={showError ? `${id}-amount-error` : `${id}-amount-hint`}
           className="h-8 w-32 tabular-nums"
-          placeholder="0.00"
         />
         {showError ? (
           <p id={`${id}-amount-error`} className="text-xs text-destructive">

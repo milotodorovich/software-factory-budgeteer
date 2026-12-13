@@ -357,3 +357,55 @@
                 (get-in resp [:json :error])))))
       (testing "nothing invalid was stored"
         (is (= [b] (get-in (http-get sys "/api/bills?includeArchived=true") [:json :bills])))))))
+
+;; --- 0012: zero amounts -------------------------------------------------------------
+
+(deftest a-bill-can-be-created-and-edited-at-zero
+  (with-system [sys (ts/temp-db-path)]
+    (let [resp (http-post sys "/api/bills" (assoc rent :name "Paused sub" :amountCents 0 :dueDay 5))
+          b    (:json resp)
+          path (str "/api/bills/" (:id b))]
+      (testing "POST with amountCents 0 is 201 with 0"
+        (is (= 201 (:status resp)))
+        (is (m/validate bills/Bill b))
+        (is (= 0 (:amountCents b))))
+      (testing "GET lists it at 0"
+        (is (= 0 (get-in (http-get sys path) [:json :amountCents])))
+        (is (= [0] (map :amountCents (get-in (http-get sys "/api/bills") [:json :bills])))))
+      (testing "PUT to 12.34 and back to 0, each 200"
+        (let [r (http-put sys path (assoc rent :name "Paused sub" :amountCents 1234 :dueDay 5 :half "first"))]
+          (is (= 200 (:status r)))
+          (is (= 1234 (get-in r [:json :amountCents]))))
+        (let [r (http-put sys path (assoc rent :name "Paused sub" :amountCents 0 :dueDay 5 :half "first"))]
+          (is (= 200 (:status r)))
+          (is (m/validate bills/Bill (:json r)))
+          (is (= 0 (get-in r [:json :amountCents]))))
+        (is (= [0] (map :amountCents (get-in (http-get sys "/api/bills") [:json :bills]))))))))
+
+(deftest a-bill-already-stored-can-be-set-to-zero
+  (with-system [sys (ts/temp-db-path)]
+    (let [b (create! sys rent)
+          r (http-put sys (str "/api/bills/" (:id b)) (assoc rent :amountCents 0 :half "first"))]
+      (is (= 200 (:status r)))
+      (is (= 0 (get-in r [:json :amountCents])))
+      (is (= 0 (get-in (http-get sys "/api/bills") [:json :bills 0 :amountCents]))))))
+
+(deftest an-installment-bill-accepts-zero
+  (with-system [sys (ts/temp-db-path)]
+    (let [resp (http-post sys "/api/bills" (assoc car-loan :amountCents 0 :remainingBalanceCents 0))
+          b    (:json resp)]
+      (is (= 201 (:status resp)))
+      (is (= [0 0] ((juxt :amountCents :remainingBalanceCents) b)))
+      (let [r (http-put sys (str "/api/bills/" (:id b)) (assoc car-loan :amountCents 0 :half "first"))]
+        (is (= 200 (:status r)))
+        (is (= [0 420000] ((juxt :amountCents :remainingBalanceCents) (:json r))))))))
+
+(deftest negative-amounts-are-still-400
+  (with-system [sys (ts/temp-db-path)]
+    (let [b (create! sys rent)]
+      (doseq [resp [(http-post sys "/api/bills" (assoc rent :amountCents -1))
+                    (http-put sys (str "/api/bills/" (:id b)) (assoc rent :amountCents -1 :half "first"))
+                    (http-post sys "/api/bills" (assoc car-loan :remainingBalanceCents -1))]]
+        (is (= 400 (:status resp)))
+        (is (json-error? resp)))
+      (is (= [150000] (map :amountCents (get-in (http-get sys "/api/bills") [:json :bills])))))))
