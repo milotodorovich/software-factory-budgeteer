@@ -92,7 +92,14 @@
 
 (defn copy-bills
   "The lines a new budget month `ym` starts with, copied from `bills` (API shape,
-  archived ones included or not), in line order."
+  archived ones included or not), ordered by due day, name ignoring case, then
+  bill id.
+
+  This order is deliberately not line-sort-key (it has no amount): it only
+  decides the order the new lines are inserted in, and so their ids. Ids only
+  break full ties in line-sort-key (same due day, amount and lower-case name),
+  and among such ties this order is already bill-id order, so the copy order
+  never shows on screen. month-body re-sorts every response with sort-lines."
   [bills ym]
   (->> bills
        (filter #(copied? ym %))
@@ -267,9 +274,12 @@
 ;; --- order ------------------------------------------------------------------------------
 
 (defn line-sort-key
-  "Lines sort by due day, then name ignoring case, then id."
-  [{:keys [dueDay name id]}]
-  [dueDay (str/lower-case (or name "")) id])
+  "Lines sort by due day, then the line's own amount for this month with the
+  largest first, then name ignoring case, then id. One-off lines use the same
+  key, and editing a line's amount can move it among lines with the same due
+  day. A missing amount counts as 0."
+  [{:keys [dueDay amountCents name id]}]
+  [dueDay (- (or amountCents 0)) (str/lower-case (or name "")) id])
 
 (defn sort-lines [lines]
   (vec (sort-by line-sort-key lines)))

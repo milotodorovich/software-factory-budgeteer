@@ -146,6 +146,39 @@
           (is (= 400 (:status resp)))
           (is (str/includes? (get-in resp [:json :error]) "includeArchived")))))))
 
+(deftest list-order-uses-amount-between-due-day-and-name
+  (with-system [sys (ts/temp-db-path)]
+    (let [mk     (fn [body] (:id (create! sys (merge rent body))))
+          phone  (mk {:name "Phone" :dueDay 3 :amountCents 9000})
+          gym    (mk {:name "Gym" :dueDay 1 :amountCents 5000})
+          rent*  (mk {:name "Rent" :dueDay 1 :amountCents 150000})
+          banana (mk {:name "Banana" :dueDay 7 :amountCents 1000})
+          apple  (mk {:name "apple" :dueDay 7 :amountCents 1000})
+          tie1   (mk {:name "Water" :dueDay 9 :amountCents 2000})
+          tie2   (mk {:name "water" :dueDay 9 :amountCents 2000})
+          ;; second half: an annual bill (dueMonth ignored) and an installment bill
+          ;; (amountCents counts, not its remaining balance)
+          ins    (mk (assoc insurance :dueDay 20 :dueMonth 1 :amountCents 90000))
+          loan   (mk {:name "Car loan" :kind "installment" :dueDay 20 :amountCents 12000
+                      :remainingBalanceCents 9000000 :endDate "2030-01-10"})
+          net    (mk {:name "Internet" :dueDay 20 :amountCents 30000})
+          early  (mk {:name "Domain" :kind "annual" :dueDay 15 :dueMonth 12 :amountCents 100})
+          old    (mk {:name "Old gym" :dueDay 1 :amountCents 7000})
+          order  [rent* old gym phone apple banana tie1 tie2 early ins net loan]]
+      (is (= 200 (:status (http-post sys (str "/api/bills/" old "/archive")))))
+      (testing "active bills: half, due day, amount (largest first), name ignoring case, id"
+        (is (= (remove #{old} order)
+               (map :id (get-in (http-get sys "/api/bills") [:json :bills])))))
+      (testing "includeArchived=true uses the same order"
+        (is (= order
+               (map :id (get-in (http-get sys "/api/bills?includeArchived=true") [:json :bills])))))
+      (testing "an amount edit moves the bill among bills with the same due day"
+        (is (= 200 (:status (http-put sys (str "/api/bills/" gym)
+                                      (assoc rent :name "Gym" :dueDay 1 :amountCents 200000
+                                             :half "first")))))
+        (is (= [gym rent* phone]
+               (take 3 (map :id (get-in (http-get sys "/api/bills") [:json :bills])))))))))
+
 (deftest get-one
   (with-system [sys (ts/temp-db-path)]
     (let [b (create! sys insurance)]

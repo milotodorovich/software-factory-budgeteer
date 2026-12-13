@@ -1106,3 +1106,40 @@
         (is (= 400 (:status resp)) label)
         (is (json-error? resp) label))
       (is (= 4599 (:amountCents (line-named (month-body sys "2026-12") "Card")))))))
+
+;; --- order: due day, then amount (largest first), then name, then id ---------------
+
+(deftest lines-sort-by-amount-within-a-due-day
+  (with-system [sys (ts/temp-db-path)]
+    (let [mk     (fn [body] (create-bill! sys (merge rent body)))
+          _      (mk {:name "Phone" :dueDay 3 :amountCents 9000})
+          _      (mk {:name "Gym" :dueDay 1 :amountCents 5000})
+          _      (mk {:name "Rent" :dueDay 1 :amountCents 150000})
+          _      (mk {:name "Banana" :dueDay 7 :amountCents 1000})
+          _      (mk {:name "apple" :dueDay 7 :amountCents 1000})
+          _      (mk {:name "A" :dueDay 5 :amountCents 1000})
+          _      (mk {:name "B" :dueDay 5 :amountCents 2000})
+          _      (mk (assoc car-loan :dueDay 20 :amountCents 12000))
+          _      (mk {:name "Internet" :dueDay 20 :amountCents 30000})
+          created (create-month! sys "2026-12")
+          names  (fn [body half] (map :name (get-in body [:halves half :lines])))
+          first* ["Rent" "Gym" "Phone" "B" "A" "apple" "Banana"]]
+      (testing "the create body and GET use the new order in each half"
+        (is (= first* (names created :first)))
+        (is (= ["Internet" "Car loan"] (names created :second)))
+        (is (= first* (names (month-body sys "2026-12") :first))))
+      (testing "a one-off line sorts by its own amount"
+        (let [r (http-post sys (lines-path "2026-12")
+                           {:half "second" :name "Gift" :amountCents 20000 :dueDay 20})]
+          (is (= 201 (:status r)))
+          (is (= ["Internet" "Gift" "Car loan"] (names (month-body sys "2026-12") :second)))))
+      (testing "after PATCH amountCents the line moves among lines with the same due day"
+        (let [a (line-named (month-body sys "2026-12") "A")]
+          (is (= 200 (:status (http-patch sys (line-path "2026-12" (:id a)) {:amountCents 3000}))))
+          (is (= ["Rent" "Gym" "Phone" "A" "B" "apple" "Banana"]
+                 (names (month-body sys "2026-12") :first)))))
+      (testing "the status change returns the month order unchanged"
+        (let [b (line-named (month-body sys "2026-12") "B")]
+          (is (= 200 (:status (http-patch sys (line-path "2026-12" (:id b)) {:status "paid"}))))
+          (is (= ["Rent" "Gym" "Phone" "A" "B" "apple" "Banana"]
+                 (names (month-body sys "2026-12") :first))))))))

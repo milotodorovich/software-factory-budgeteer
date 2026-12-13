@@ -108,6 +108,53 @@
     (is (= [3 4 2 7 6 1 5] (map :id (bill/sort-bills bills))))
     (is (vector? (bill/sort-bills bills)))))
 
+(deftest sort-key-shape
+  (is (= [0 1 -150000 "rent" 7]
+         (bill/sort-key {:id 7 :half "first" :dueDay 1 :amountCents 150000 :name "Rent"})))
+  (testing "a missing amount or name never throws"
+    (is (= [1 20 0 "" 3] (bill/sort-key {:id 3 :half "second" :dueDay 20})))))
+
+(deftest sort-by-due-day-then-amount-then-name-then-id
+  (let [ids #(map :id (bill/sort-bills %))]
+    (testing "same due day: the larger amount comes first"
+      (is (= [1 2 3]
+             (ids [{:id 3 :half "first" :dueDay 3 :amountCents 9000 :name "Phone"}
+                   {:id 2 :half "first" :dueDay 1 :amountCents 5000 :name "Gym"}
+                   {:id 1 :half "first" :dueDay 1 :amountCents 150000 :name "Rent"}]))))
+    (testing "same day and amount: name ignoring case"
+      (is (= [2 1]
+             (ids [{:id 1 :half "first" :dueDay 5 :amountCents 1000 :name "Banana"}
+                   {:id 2 :half "first" :dueDay 5 :amountCents 1000 :name "apple"}]))))
+    (testing "full tie (lower-case name too): id ascending"
+      (is (= [4 9]
+             (ids [{:id 9 :half "first" :dueDay 5 :amountCents 1000 :name "Gym"}
+                   {:id 4 :half "first" :dueDay 5 :amountCents 1000 :name "gym"}]))))
+    (testing "due day beats amount: a smaller amount on an earlier day comes first"
+      (is (= [1 2]
+             (ids [{:id 2 :half "first" :dueDay 4 :amountCents 900000 :name "Big"}
+                   {:id 1 :half "first" :dueDay 2 :amountCents 100 :name "Small"}]))))
+    (testing "half ranks before due day and amount"
+      (is (= [2 1]
+             (ids [{:id 1 :half "second" :dueDay 1 :amountCents 900000 :name "A"}
+                   {:id 2 :half "first" :dueDay 28 :amountCents 100 :name "Z"}]))))
+    (testing "zero amounts sort after positive ones on the same day"
+      (is (= [2 1]
+             (ids [{:id 1 :half "first" :dueDay 5 :amountCents 0 :name "A"}
+                   {:id 2 :half "first" :dueDay 5 :amountCents 1 :name "B"}]))))))
+
+(deftest annual-and-installment-bills-use-the-same-key
+  (let [bills [{:id 1 :half "second" :kind "monthly" :dueDay 20 :amountCents 5000 :name "Phone"}
+               ;; annual: dueMonth is ignored, dueDay decides
+               {:id 2 :half "second" :kind "annual" :dueDay 15 :dueMonth 12 :amountCents 1000
+                :name "Domain"}
+               {:id 3 :half "second" :kind "annual" :dueDay 20 :dueMonth 1 :amountCents 90000
+                :name "Insurance"}
+               ;; installment: amountCents decides, not the remaining balance
+               {:id 4 :half "second" :kind "installment" :dueDay 20 :amountCents 2000
+                :remainingBalanceCents 9999999 :endDate "2030-01-10" :name "Car loan"}
+               {:id 5 :half "second" :kind "monthly" :dueDay 20 :amountCents 3000 :name "Water"}]]
+    (is (= [2 3 1 5 4] (map :id (bill/sort-bills bills))))))
+
 (deftest row-mapping
   (let [row {:id 7 :name "Rent" :amount_cents 150000 :kind "annual" :due_day 15
              :due_month 3 :half "second" :pay_link "https://x.com"

@@ -1,8 +1,8 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { installFakeBillsApi, makeBill } from '@/test/fakeBillsApi'
-import { renderRoute } from '@/test/render'
+import { jsonResponse, renderRoute } from '@/test/render'
 
 function section(title: string) {
   return screen.getByRole('region', { name: title })
@@ -31,6 +31,55 @@ describe('BillsPage', () => {
     expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(rowNames(first)).toEqual(['Rent', 'Electric', 'water', 'Card paid early'])
     expect(rowNames(second)).toEqual(['Internet', 'Phone'])
+  })
+
+  it('orders each half by due day, then amount (largest first), then name ignoring case, then id', async () => {
+    installFakeBillsApi([
+      makeBill({ id: 1, name: 'Phone', dueDay: 3, amountCents: 9000 }),
+      makeBill({ id: 2, name: 'Gym', dueDay: 1, amountCents: 5000 }),
+      makeBill({ id: 3, name: 'Rent', dueDay: 1, amountCents: 150000 }),
+      makeBill({ id: 4, name: 'Banana', dueDay: 7, amountCents: 1000 }),
+      makeBill({ id: 5, name: 'apple', dueDay: 7, amountCents: 1000 }),
+      makeBill({ id: 7, name: 'Water', dueDay: 9, amountCents: 2000 }),
+      makeBill({ id: 6, name: 'Water', dueDay: 9, amountCents: 2000, payLink: 'https://water.example.com' }),
+      // annual: dueDay counts, dueMonth does not
+      makeBill({ id: 8, name: 'Insurance', kind: 'annual', dueDay: 20, dueMonth: 1, amountCents: 90000, half: 'second' }),
+      makeBill({ id: 9, name: 'Domain', kind: 'annual', dueDay: 15, dueMonth: 12, amountCents: 100, half: 'second' }),
+      // installment: amountCents counts, not the remaining balance
+      makeBill({
+        id: 10,
+        name: 'Car loan',
+        kind: 'installment',
+        dueDay: 20,
+        amountCents: 12000,
+        remainingBalanceCents: 9000000,
+        endDate: '2030-01-10',
+        half: 'second',
+      }),
+      makeBill({ id: 11, name: 'Internet', dueDay: 20, amountCents: 30000, half: 'second' }),
+    ])
+    renderRoute('/bills')
+
+    const first = await screen.findByRole('region', { name: 'First half' })
+    expect(rowNames(first)).toEqual(['Rent', 'Gym', 'Phone', 'apple', 'Banana', 'Water', 'Water'])
+    const waters = within(first).getAllByRole('listitem').slice(5)
+    // full tie: id 6 (with the pay link) before id 7
+    expect(within(waters[0]).queryByRole('link', { name: /pay/i })).toBeInTheDocument()
+    expect(within(waters[1]).queryByRole('link', { name: /pay/i })).not.toBeInTheDocument()
+    expect(rowNames(section('Second half'))).toEqual(['Domain', 'Insurance', 'Internet', 'Car loan'])
+  })
+
+  it('renders bills exactly in the order the API returns (no client-side sorting)', async () => {
+    const bills = [
+      makeBill({ id: 1, name: 'Zed', dueDay: 9, amountCents: 1 }),
+      makeBill({ id: 2, name: 'Alpha', dueDay: 1, amountCents: 99999 }),
+      makeBill({ id: 3, name: 'Mid', dueDay: 5, amountCents: 500 }),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(200, { bills })))
+    renderRoute('/bills')
+
+    const first = await screen.findByRole('region', { name: 'First half' })
+    expect(rowNames(first)).toEqual(['Zed', 'Alpha', 'Mid'])
   })
 
   it('hides a half with no bills', async () => {

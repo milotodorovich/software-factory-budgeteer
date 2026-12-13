@@ -184,6 +184,52 @@
                {:id 6 :dueDay 15 :name "a"}]]
     (is (= [3 4 2 6 1 5] (map :id (month/sort-lines lines))))))
 
+(deftest line-sort-key-shape
+  (is (= [5 -2000 "rent" 3] (month/line-sort-key {:id 3 :dueDay 5 :amountCents 2000 :name "Rent"})))
+  (testing "a missing amount or name never throws"
+    (is (= [5 0 "" 3] (month/line-sort-key {:id 3 :dueDay 5})))))
+
+(deftest line-order-by-due-day-then-amount-then-name-then-id
+  (let [ids #(map :id (month/sort-lines %))]
+    (testing "same due day: the larger amount comes first"
+      (is (= [2 1] (ids [{:id 1 :dueDay 5 :amountCents 1000 :name "A"}
+                         {:id 2 :dueDay 5 :amountCents 2000 :name "B"}])))
+      (is (= [1 2] (ids [{:id 1 :dueDay 5 :amountCents 3000 :name "A"}
+                         {:id 2 :dueDay 5 :amountCents 2000 :name "B"}]))
+          "after A's amount is edited to 3000 it moves first"))
+    (testing "same day and amount: name ignoring case"
+      (is (= [2 1] (ids [{:id 1 :dueDay 5 :amountCents 1000 :name "Banana"}
+                         {:id 2 :dueDay 5 :amountCents 1000 :name "apple"}]))))
+    (testing "full tie: id ascending"
+      (is (= [4 9] (ids [{:id 9 :dueDay 5 :amountCents 1000 :name "Gym"}
+                         {:id 4 :dueDay 5 :amountCents 1000 :name "gym"}]))))
+    (testing "due day beats amount"
+      (is (= [1 2] (ids [{:id 2 :dueDay 4 :amountCents 900000 :name "Big"}
+                         {:id 1 :dueDay 2 :amountCents 100 :name "Small"}]))))
+    (testing "a one-off line (no billId) sorts by its own amount among copied lines"
+      (is (= [2 7 1]
+             (ids [{:id 1 :billId 1 :dueDay 10 :amountCents 1000 :name "Phone"}
+                   {:id 2 :billId 2 :dueDay 10 :amountCents 9000 :name "Rent"}
+                   {:id 7 :billId nil :dueDay 10 :amountCents 5000 :name "Gift"}]))))))
+
+(deftest month-body-orders-each-half-by-amount
+  (let [line   (fn [id half day cents nm]
+                 {:id id :billId id :name nm :amountCents cents :dueDay day :half half
+                  :payLink nil :countsTowardLeftover true :status "due"})
+        lines  [(line 1 "first" 1 5000 "Gym")
+                (line 2 "first" 1 150000 "Rent")
+                (line 3 "first" 3 9000 "Phone")
+                (line 4 "second" 20 100 "banana")
+                (line 5 "second" 20 100 "Apple")
+                (assoc (line 6 "second" 20 7000 "Gift") :billId nil)
+                (line 7 "second" 15 1 "Tiny")]
+        body   (month/month-body "2026-12" lines [])]
+    (is (= [2 1 3] (map :id (get-in body [:halves :first :lines]))))
+    (is (= [7 6 5 4] (map :id (get-in body [:halves :second :lines]))))
+    (is (= {:billsCents 164000 :countedCents 164000 :incomeCents 0 :leftoverCents -164000}
+           (get-in body [:halves :first :totals]))
+        "totals unchanged by the order")))
+
 (deftest month-body-groups-by-half
   (let [lines  [{:id 1 :billId 1 :name "Phone" :amountCents 4000 :dueDay 20 :half "second"
                  :payLink nil :countsTowardLeftover true :status "due"}
