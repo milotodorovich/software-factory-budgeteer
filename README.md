@@ -72,11 +72,15 @@ down`) and starts a fresh one with `podman compose up -d`. Then it waits for
 `/api/health` and prints `Budgeteer: http://localhost:<port>/`. Every run uses the newly
 built image.
 
-Stop it from the repo root:
+Stop it from the repo root (or any folder):
 
 ```sh
-podman compose down
+bin/stop
 ```
+
+`bin/stop` runs `podman compose down`, which stops and removes the Budgeteer container. It
+keeps the `budgeteer` image and `<repo>/data`, and it is safe to run when nothing is running
+(it prints `Budgeteer is not running.` and exits 0).
 
 Data and backups:
 
@@ -103,9 +107,11 @@ Never set `BIND_HOST` for a native run.
 bin/test
 ```
 
-`bin/test` runs the API tests (`cd api && clojure -M:test`) and then the web tests
-(`cd web && npx vitest run`). It installs the web dependencies first if they are missing. It
-always runs both steps and exits non-zero if either fails.
+`bin/test` runs the API tests (`cd api && clojure -M:test`), then the web tests
+(`cd web && npx vitest run`), then the shell script tests (`bin/test-scripts`). It installs
+the web dependencies first if they are missing. It always runs all three steps and exits
+non-zero if any fails. `bin/test-scripts` checks `bin/stop` against a fake `podman`, so it
+needs no Podman.
 
 You can also run each side on its own:
 
@@ -173,7 +179,9 @@ web/
   src/routes/         one folder per screen, plus the layout
   src/components/ui/  shadcn/ui components
 bin/test              runs every test
+bin/test-scripts      tests for the bin/ scripts (fake podman, no Podman needed)
 bin/prod              production run with Podman
+bin/stop              stops the production run (keeps the image and data/)
 Dockerfile            web build -> uberjar -> JRE runtime (production image)
 compose.yaml          podman compose service: 127.0.0.1 port, ./data mounted at /data
 ```

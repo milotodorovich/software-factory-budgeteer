@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Tests for the shell scripts in bin/ (currently bin/stop). Plain bash, no
+# dependencies, and no Podman needed: bin/stop runs against a fake `podman` that
+# logs its arguments and returns canned output.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+stop="$root/bin/stop"
+
+failures=0
+passes=0
+
+pass() { passes=$((passes + 1)); echo "  ok   $1"; }
+fail() { failures=$((failures + 1)); echo "  FAIL $1"; }
+check() { # check <description> <command...>
+  local desc="$1"; shift
+  if "$@"; then pass "$desc"; else fail "$desc"; fi
+}
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/budgeteer-test-scripts.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+
+echo "==> syntax"
+check "bash -n bin/stop" bash -n "$stop"
+check "bash -n bin/prod" bash -n "$root/bin/prod"
+check "bin/stop is executable" test -x "$stop"
+check "bin/stop starts with #!/usr/bin/env bash" \
+  test "$(head -n 1 "$stop")" = "#!/usr/bin/env bash"
+check "bin/stop uses set -euo pipefail" grep -qx 'set -euo pipefail' "$stop"
+
+echo "==> bin/stop never removes images, volumes or data"
+# Command lines only: drop full-line comments and trailing comments, and the
+# `command -v` builtin (the PATH check), whose -v is not a podman flag.
+code="$(grep -v '^[[:space:]]*#' "$stop" | sed -e 's/[[:space:]]#.*$//' -e 's/command -v / /g')"
+for pattern in \
+  '(^|[[:space:]])-v([^[:alnum:]-]|$)' \
+  '--volumes' \
+  '--rmi' \
+  'rmi' \
+  'volume[[:space:]]+rm' \
+  'prune' \
+  '(^|[[:space:];|&(])rm([^[:alnum:]-]|$)' \
+  'rm[[:space:]]+-' \
+  'data/'; do
+  if printf '%s\n' "$code" | grep -Eq -e "$pattern"; then
+    fail "no '$pattern' in bin/stop: $(printf '%s\n' "$code" | grep -E -e "$pattern" | head -n 1)"
+  else
+    pass "no '$pattern' in bin/stop"
+  fi
+done
+
+# A fake podman: logs each call's arguments, answers `ps` with $FAKE_PS_OUTPUT
+# and exits `compose` with $FAKE_COMPOSE_STATUS.
+fakebin="$tmp/fakebin"
+mkdir -p "$fakebin"
+cat >"$fakebin/podman" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_PODMAN_LOG"
+case "${1:-}" in
+  ps)
+    [ -n "${FAKE_PS_OUTPUT:-}" ] && printf '%s\n' "$FAKE_PS_OUTPUT"
+    exit "${FAKE_PS_STATUS:-0}"
+    ;;
+  compose)
+    echo "fake podman-compose noise"
+    exit "${FAKE_COMPOSE_STATUS:-0}"
+    ;;
+esac
+exit 0
+EOF
+chmod +x "$fakebin/podman"
+
+# run_stop <case-name>: runs bin/stop from an unrelated folder with the fake
+# podman first on PATH; sets $status, $out, $err and $log.
+run_stop() {
+  local name="$1"
+  export FAKE_PODMAN_LOG="$tmp/$name.log"
+  : >"$FAKE_PODMAN_LOG"
+  set +e
+  (cd "$tmp" && env -u COMPOSE_PROJECT_NAME PATH="$fakebin:$PATH" "$stop") \
+    >"$tmp/$name.out" 2>"$tmp/$name.err"
+  status=$?
+  set -e
+  out="$(cat "$tmp/$name.out")"
+  err="$(cat "$tmp/$name.err")"
+  log="$(cat "$FAKE_PODMAN_LOG")"
+}
+
+echo "==> bin/stop when a Budgeteer container is running"
+FAKE_PS_OUTPUT="16d6b2fb3865" FAKE_COMPOSE_STATUS=0 run_stop running
+check "exits 0" test "$status" -eq 0
+check "checks running containers of the budgeteer project (no -a)" \
+  test "$(sed -n 1p <<<"$log")" = "ps -q --filter label=com.docker.compose.project=budgeteer"
+check "runs exactly 'podman compose down' with no other arguments" \
+  test "$(sed -n 2p <<<"$log")" = "compose down"
+check "makes no other podman calls" test "$(wc -l <<<"$log" | tr -d ' ')" -eq 2
+check "prints the confirmation" \
+  grep -qx "Budgeteer stopped. Data in $root/data and the budgeteer image were kept." <<<"$out"
+check "prints nothing on stderr" test -z "$err"
+
+echo "==> bin/stop when nothing is running"
+FAKE_PS_OUTPUT="" FAKE_COMPOSE_STATUS=1 run_stop not-running
+check "exits 0" test "$status" -eq 0
+check "prints exactly 'Budgeteer is not running.'" test "$out" = "Budgeteer is not running."
+check "prints nothing on stderr" test -z "$err"
+check "does not run 'podman compose down'" test "$log" = "ps -q --filter label=com.docker.compose.project=budgeteer"
+
+echo "==> bin/stop when 'podman compose down' fails"
+FAKE_PS_OUTPUT="16d6b2fb3865" FAKE_COMPOSE_STATUS=3 run_stop down-fails
+check "exits non-zero" test "$status" -ne 0
+check "explains the failure on stderr" grep -q "bin/stop: 'podman compose down' failed" <<<"$err"
+check "does not print the confirmation" test -z "$(grep 'Budgeteer stopped' <<<"$out" || true)"
+
+echo "==> bin/stop when 'podman ps' fails (Podman machine down)"
+FAKE_PS_OUTPUT="" FAKE_PS_STATUS=125 run_stop ps-fails
+check "exits non-zero" test "$status" -ne 0
+check "does not say 'not running'" test -z "$(grep 'not running' <<<"$out" || true)"
+check "explains the failure on stderr" grep -q "bin/stop: could not list containers" <<<"$err"
+check "does not run 'podman compose down'" test -z "$(grep '^compose' <<<"$log" || true)"
+
+echo "==> bin/stop follows COMPOSE_PROJECT_NAME like 'podman compose' does"
+export FAKE_PODMAN_LOG="$tmp/project-override.log"
+: >"$FAKE_PODMAN_LOG"
+set +e
+(cd "$tmp" && COMPOSE_PROJECT_NAME=budgeteerverify FAKE_PS_OUTPUT="" PATH="$fakebin:$PATH" "$stop") \
+  >"$tmp/project-override.out" 2>&1
+status=$?
+set -e
+check "exits 0" test "$status" -eq 0
+check "checks the overridden project's label" \
+  test "$(cat "$FAKE_PODMAN_LOG")" = "ps -q --filter label=com.docker.compose.project=budgeteerverify"
+
+echo "==> bin/stop when podman is not on PATH"
+nopodman="$tmp/nopodman"
+mkdir -p "$nopodman"
+for tool in bash dirname; do
+  ln -s "$(command -v "$tool")" "$nopodman/$tool"
+done
+set +e
+(cd "$tmp" && PATH="$nopodman" "$stop") >"$tmp/no-podman.out" 2>"$tmp/no-podman.err"
+status=$?
+set -e
+check "exits 1" test "$status" -eq 1
+check "prints the install hint on stderr" \
+  test "$(cat "$tmp/no-podman.err")" = "bin/stop: podman is not on PATH. Install Podman and podman-compose, then run 'podman machine start'."
+check "prints nothing on stdout" test ! -s "$tmp/no-podman.out"
+
+echo
+if [ "$failures" -eq 0 ]; then
+  echo "bin/test-scripts: $passes checks passed."
+  exit 0
+fi
+echo "bin/test-scripts: $failures of $((passes + failures)) checks FAILED."
+exit 1

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the API tests (Kaocha) and then the web tests (Vitest).
-# Always runs both; exits non-zero if either fails.
+# Runs the API tests (Kaocha), the web tests (Vitest) and the bin/ script tests
+# (bin/test-scripts). Always runs all three; exits non-zero if any fails.
 set -u
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,10 +21,16 @@ echo "==> Web: npx vitest run"
 web_status=$?
 
 echo
-if [ "$api_status" -eq 0 ] && [ "$web_status" -eq 0 ]; then
-  echo "bin/test: API and web tests passed."
+echo "==> Scripts: bin/test-scripts"
+"$root/bin/test-scripts"
+scripts_status=$?
+
+echo
+if [ "$api_status" -eq 0 ] && [ "$web_status" -eq 0 ] && [ "$scripts_status" -eq 0 ]; then
+  echo "bin/test: API, web and script tests passed."
   exit 0
 fi
 [ "$api_status" -ne 0 ] && echo "bin/test: API tests FAILED (exit $api_status)."
 [ "$web_status" -ne 0 ] && echo "bin/test: web tests FAILED (exit $web_status)."
+[ "$scripts_status" -ne 0 ] && echo "bin/test: script tests FAILED (exit $scripts_status)."
 exit 1

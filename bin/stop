@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Stops a production run started by bin/prod: if a Budgeteer container from the
+# `budgeteer` compose project is running, runs `podman compose down`, which stops
+# and removes the container. It keeps the budgeteer image (so the next bin/prod
+# reuses cached layers) and never touches <repo>/data or its backups.
+# Safe to run when nothing is running: it says so and exits 0.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+if ! command -v podman >/dev/null 2>&1; then
+  echo "bin/stop: podman is not on PATH. Install Podman and podman-compose, then run 'podman machine start'." >&2
+  exit 1
+fi
+
+# compose.yaml names the project `budgeteer`. `podman compose` lets
+# COMPOSE_PROJECT_NAME override that name, so check the same project that
+# `podman compose down` would act on.
+project="${COMPOSE_PROJECT_NAME:-budgeteer}"
+
+# Ask podman directly rather than relying on `podman compose down`'s exit code or
+# output, which vary between podman-compose versions when nothing is running.
+# No -a: a stopped, leftover container counts as not running.
+if ! running="$(podman ps -q --filter "label=com.docker.compose.project=${project}")"; then
+  echo "bin/stop: could not list containers with 'podman ps'. Is the Podman machine running? Try 'podman machine start'." >&2
+  exit 1
+fi
+
+if [ -z "$running" ]; then
+  echo "Budgeteer is not running."
+  exit 0
+fi
+
+echo "==> podman compose down"
+if ! podman compose down; then
+  echo "bin/stop: 'podman compose down' failed. See 'podman ps' and 'podman compose logs'." >&2
+  exit 1
+fi
+
+echo "Budgeteer stopped. Data in ${root}/data and the budgeteer image were kept."
