@@ -2,7 +2,7 @@
 # Production run with Podman: builds the image, replaces any running Budgeteer
 # container, and starts a fresh one with `podman compose up -d`.
 # The database lives in <repo>/data/budgeteer.db; every start backs it up to
-# <repo>/data/backups/. Stop it with `podman compose down` from the repo root.
+# <repo>/data/backups/. Stop it with bin/stop.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
