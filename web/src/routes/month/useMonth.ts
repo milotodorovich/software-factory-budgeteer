@@ -1,16 +1,22 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { Half } from '@/api/bills'
 import { ApiError } from '@/api/client'
 import {
   createIncome,
   createMonth,
+  createOneOff,
   deleteIncome,
+  deleteOneOff,
   getMonth,
+  moveLine,
   updateIncome,
   updateLine,
+  updateOneOff,
   type BillStatus,
   type BudgetMonth,
   type IncomeInput,
   type LinePatch,
+  type OneOffInput,
 } from '@/api/months'
 
 export const monthQueryKey = (ym: string) => ['month', ym] as const
@@ -64,6 +70,45 @@ export function useDeleteIncome(ym: string) {
   const refetch = useRefetchMonth(ym)
   return useMutation({
     mutationFn: (id: number) => deleteIncome(ym, id),
+    onSuccess: refetch,
+  })
+}
+
+/**
+ * Adds a one-off line (no id) or edits one (with id; its half is not sent and
+ * never changes here), then refetches the month, so the line, the totals and the
+ * leftover all come from the API. Stays pending until the refetch is in.
+ */
+export function useSaveOneOff(ym: string) {
+  const refetch = useRefetchMonth(ym)
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: number; input: OneOffInput }) => {
+      if (id === undefined) return createOneOff(ym, input)
+      const { name, amountCents, dueDay, payLink, countsTowardLeftover } = input
+      return updateOneOff(ym, id, { name, amountCents, dueDay, payLink, countsTowardLeftover })
+    },
+    onSuccess: refetch,
+  })
+}
+
+/** Removes a one-off line, then refetches the month. */
+export function useDeleteOneOff(ym: string) {
+  const refetch = useRefetchMonth(ym)
+  return useMutation({
+    mutationFn: (id: number) => deleteOneOff(ym, id),
+    onSuccess: refetch,
+  })
+}
+
+/**
+ * Moves line `id` to the other half of budget month `ym` (this month only; the
+ * recurring bill keeps its half), then refetches the month so both halves'
+ * lines and totals come from the API.
+ */
+export function useMoveLine(ym: string, id: number) {
+  const refetch = useRefetchMonth(ym)
+  return useMutation({
+    mutationFn: (half: Half) => moveLine(ym, id, half),
     onSuccess: refetch,
   })
 }

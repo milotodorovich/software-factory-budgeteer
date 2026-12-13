@@ -53,7 +53,8 @@ export function BillDialog({ open, onOpenChange, bill }: BillDialogProps) {
   )
 }
 
-function Field({
+/** A labelled form field with an optional hint and an error shown under it. */
+export function Field({
   id,
   label,
   error,

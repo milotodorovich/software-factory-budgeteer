@@ -2,7 +2,10 @@
   "Pure rules for budget months: month (YYYY-MM) arithmetic, copying the active
   bills into a new month's lines, prefilling income from the most recent earlier
   month, the half and month totals with the leftover, the line order, and the
-  mapping between database rows (snake_case, 0/1) and the API shape.
+  mapping between database rows (snake_case, 0/1) and the API shape, and the
+  month-only edits: one-off lines (no source bill, never copied) and their
+  validation. Moving a line to the other half needs no rule beyond the half
+  enum: totals simply follow each line's half.
 
   Money is integer cents throughout; nothing here uses floating point.
 
@@ -156,6 +159,80 @@
    :id              line-id
    :status          (:status patch)
    :amount_cents    (:amountCents patch)})
+
+;; --- month edits: one-off lines and moving a line -----------------------------
+
+(defn one-off?
+  "True for a one-off line (API shape): it has no source bill (billId nil), is
+  never copied into another month, and can be edited or removed. A copied line
+  (billId set) can't be removed, and only its status and amount change."
+  [line]
+  (nil? (:billId line)))
+
+(defn default-due-day
+  "The due day a one-off line gets when none is given: the first day of its half,
+  1 for \"first\" and 15 for \"second\" (nil for an unknown half).
+  budget_lines.due_day is NOT NULL, so an optional due day needs a default."
+  [half]
+  (case half
+    "first"  1
+    "second" 15
+    nil))
+
+(defn prepare-one-off
+  "Cleans a one-off create or edit body (already shape-checked by malli) that
+  carries the line's :half (on edit, the line's current half): the name and pay
+  link are trimmed, a blank or missing pay link becomes nil, countsTowardLeftover
+  defaults to true, and a missing or nil dueDay defaults to the half's first day
+  (see default-due-day)."
+  [input]
+  (-> (select-keys input [:half :name :amountCents :dueDay :payLink :countsTowardLeftover])
+      (update :name #(some-> % str/trim))
+      (assoc :payLink (bill/blank->nil (:payLink input)))
+      (update :countsTowardLeftover #(if (nil? %) true %))
+      (update :dueDay #(if (nil? %) (default-due-day (:half input)) %))))
+
+(defn validate-one-off
+  "Checks a prepared one-off (see prepare-one-off) for budget month `ym`. Returns
+  an error message that starts with the offending field's name, or nil when it is
+  valid. The due day must exist in `ym` (31 is refused in a 30-day month, 29 in
+  February of a non-leap year). Types are the malli schemas' job, but are
+  re-checked here so the function stands alone."
+  [ym {:keys [half name amountCents dueDay payLink countsTowardLeftover]}]
+  (let [days (last-day ym)]
+    (cond
+      (not (contains? #{"first" "second"} half))
+      "half: must be first or second"
+
+      (str/blank? name)
+      "name: must not be blank"
+
+      (not (and (int? amountCents) (>= amountCents 0)))
+      "amountCents: must be an integer of at least 0"
+
+      (not (and (int? dueDay) (<= 1 dueDay days)))
+      (str "dueDay: must be an integer from 1 to " days " (" ym " has " days " days)")
+
+      (and (some? payLink) (not (bill/http-url? payLink)))
+      "payLink: must be an http:// or https:// URL with a host"
+
+      (not (boolean? countsTowardLeftover))
+      "countsTowardLeftover: must be true or false"
+
+      :else nil)))
+
+(defn one-off->line
+  "A prepared, valid one-off to a new line (API shape, no id): no source bill
+  and status \"due\". Feed it to line->row to insert it."
+  [one-off]
+  {:billId               nil
+   :name                 (:name one-off)
+   :amountCents          (:amountCents one-off)
+   :dueDay               (:dueDay one-off)
+   :half                 (:half one-off)
+   :payLink              (:payLink one-off)
+   :countsTowardLeftover (:countsTowardLeftover one-off)
+   :status               "due"})
 
 ;; --- totals --------------------------------------------------------------------------
 

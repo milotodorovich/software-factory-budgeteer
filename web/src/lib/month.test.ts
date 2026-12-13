@@ -4,6 +4,7 @@ import {
   currentYm,
   halfProgress,
   isYm,
+  lastDay,
   nextStatus,
   nextYm,
   prevStatus,
@@ -14,6 +15,15 @@ import {
 } from './month'
 
 describe('month helpers', () => {
+  it('lastDay gives the days in a month, leap years included', () => {
+    expect(lastDay('2027-04')).toBe(30)
+    expect(lastDay('2027-05')).toBe(31)
+    expect(lastDay('2027-02')).toBe(28)
+    expect(lastDay('2028-02')).toBe(29)
+    expect(lastDay('2100-02')).toBe(28)
+    expect(lastDay('2026-12')).toBe(31)
+  })
+
   it('isYm accepts YYYY-MM with month 01-12 only', () => {
     for (const ok of ['2026-01', '2026-12', '1999-09']) expect(isYm(ok)).toBe(true)
     for (const bad of ['2026-13', '2026-00', '2026-1', '26-01', '2026-01-01', '', 'abc']) expect(isYm(bad)).toBe(false)

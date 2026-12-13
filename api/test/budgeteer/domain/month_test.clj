@@ -233,3 +233,100 @@
            (month/half-totals edited income)))
     (is (= {:billsCents 182345 :countedCents 162345 :incomeCents 250000 :leftoverCents 87655}
            (month/month-totals (month/half-totals edited income) (month/half-totals [] []))))))
+
+;; --- month edits: one-off lines ----------------------------------------------
+
+(defn- one-off-input [overrides]
+  (merge {:half "first" :name "Gift" :amountCents 2500} overrides))
+
+(defn- prepared [overrides]
+  (month/prepare-one-off (one-off-input overrides)))
+
+(deftest one-off-is-a-line-without-a-bill
+  (is (month/one-off? {:billId nil :name "Gift"}))
+  (is (month/one-off? {:name "Gift"}))
+  (is (not (month/one-off? {:billId 3 :name "Rent"}))))
+
+(deftest default-due-day-is-the-first-day-of-the-half
+  (is (= 1 (month/default-due-day "first")))
+  (is (= 15 (month/default-due-day "second")))
+  (is (nil? (month/default-due-day "third"))))
+
+(deftest prepare-one-off-trims-and-defaults
+  (testing "defaults: due day from the half, counts toward leftover, no pay link"
+    (is (= {:half "first" :name "Gift" :amountCents 2500 :dueDay 1 :payLink nil
+            :countsTowardLeftover true}
+           (prepared {})))
+    (is (= 15 (:dueDay (prepared {:half "second"}))))
+    (is (= 15 (:dueDay (prepared {:half "second" :dueDay nil})))))
+  (testing "given values win"
+    (is (= {:half "second" :name "Gift" :amountCents 2500 :dueDay 3
+            :payLink "https://shop.example.com" :countsTowardLeftover false}
+           (prepared {:half "second" :dueDay 3 :payLink "https://shop.example.com"
+                      :countsTowardLeftover false}))))
+  (testing "name and pay link are trimmed; a blank pay link becomes nil"
+    (is (= "Gift" (:name (prepared {:name "  Gift \t"}))))
+    (is (= "https://x.example.com" (:payLink (prepared {:payLink "  https://x.example.com "}))))
+    (is (nil? (:payLink (prepared {:payLink ""}))))
+    (is (nil? (:payLink (prepared {:payLink "   "})))))
+  (testing "keys outside a one-off are dropped"
+    (is (not (contains? (prepared {:status "paid" :billId 4 :id 9}) :status)))
+    (is (not (contains? (prepared {:status "paid" :billId 4 :id 9}) :billId)))))
+
+(deftest validate-one-off-names-the-field
+  (let [err (fn [ym overrides] (month/validate-one-off ym (prepared overrides)))
+        starts? (fn [field msg] (and (string? msg) (.startsWith ^String msg (str field ":"))))]
+    (is (nil? (err "2027-04" {})) "a valid one-off")
+    (is (nil? (err "2027-04" {:dueDay 30 :payLink "http://pay.example.com/x?y=1"})))
+    (is (starts? "half" (err "2027-04" {:half "third"})))
+    (is (starts? "half" (err "2027-04" {:half nil})))
+    (is (starts? "name" (err "2027-04" {:name ""})))
+    (is (starts? "name" (err "2027-04" {:name "   "})))
+    (is (starts? "name" (err "2027-04" {:name nil})))
+    (is (starts? "amountCents" (err "2027-04" {:amountCents -1})))
+    (is (starts? "amountCents" (err "2027-04" {:amountCents 12.5})))
+    (is (nil? (err "2027-04" {:amountCents 0})) "zero is allowed")
+    (is (starts? "dueDay" (err "2027-04" {:dueDay 0})))
+    (is (starts? "dueDay" (err "2027-04" {:dueDay 31})) "April has 30 days")
+    (is (= "dueDay: must be an integer from 1 to 30 (2027-04 has 30 days)"
+           (err "2027-04" {:dueDay 31})))
+    (is (nil? (err "2027-05" {:dueDay 31})))
+    (is (starts? "dueDay" (err "2027-02" {:dueDay 29})) "non-leap February")
+    (is (nil? (err "2027-02" {:dueDay 28})))
+    (is (nil? (err "2028-02" {:dueDay 29})) "leap February")
+    (is (starts? "dueDay" (err "2028-02" {:dueDay 30})))
+    (is (starts? "payLink" (err "2027-04" {:payLink "ftp://x.example.com"})))
+    (is (starts? "payLink" (err "2027-04" {:payLink "example.com/pay"})))
+    (is (starts? "payLink" (err "2027-04" {:payLink "https://"})))
+    (is (nil? (err "2027-04" {:payLink "  "})) "a blank pay link is nil, so valid")))
+
+(deftest one-off-to-line
+  (let [line (month/one-off->line (prepared {:half "second" :countsTowardLeftover false}))]
+    (is (= {:billId nil :name "Gift" :amountCents 2500 :dueDay 15 :half "second"
+            :payLink nil :countsTowardLeftover false :status "due"}
+           line))
+    (is (month/one-off? line))
+    (is (= {:budget_month_id 7 :bill_id nil :name "Gift" :amount_cents 2500 :due_day 15
+            :half "second" :pay_link nil :counts_toward_leftover 0 :status "due"}
+           (month/line->row 7 line)))))
+
+(deftest half-totals-with-one-off-lines
+  (let [copied   {:billId 1 :amountCents 150000 :countsTowardLeftover true}
+        counted  (month/one-off->line (prepared {:amountCents 2500}))
+        excluded (month/one-off->line (prepared {:amountCents 700 :countsTowardLeftover false}))]
+    (is (= {:billsCents 153200 :countedCents 152500 :incomeCents 200000 :leftoverCents 47500}
+           (month/half-totals [copied counted excluded] [{:amountCents 200000}])))))
+
+(deftest moving-a-line-moves-its-amount-between-halves
+  (let [rent  {:id 1 :billId 1 :name "Rent" :amountCents 150000 :dueDay 1 :half "first"
+               :countsTowardLeftover true}
+        phone {:id 2 :billId 2 :name "Phone" :amountCents 6000 :dueDay 20 :half "second"
+               :countsTowardLeftover true}
+        income [{:id 1 :half "first" :amountCents 200000} {:id 2 :half "second" :amountCents 10000}]
+        before (month/month-body "2026-12" [rent phone] income)
+        after  (month/month-body "2026-12" [rent (assoc phone :half "first")] income)]
+    (is (= ["Rent" "Phone"] (map :name (get-in after [:halves :first :lines]))))
+    (is (= [] (get-in after [:halves :second :lines])))
+    (is (= 156000 (get-in after [:halves :first :totals :billsCents])))
+    (is (= 10000 (get-in after [:halves :second :totals :leftoverCents])))
+    (is (= (:totals before) (:totals after)) "the month total is unchanged")))

@@ -278,7 +278,9 @@
                     [path method (merge (:parameters data) (:parameters m)) (:responses m)])]
     (is (= #{["/months" :get] ["/months" :post] ["/months/:ym" :get]
              ["/months/:ym/income" :post] ["/months/:ym/income/:id" :put]
-             ["/months/:ym/income/:id" :delete] ["/months/:ym/lines/:id" :patch]}
+             ["/months/:ym/income/:id" :delete] ["/months/:ym/lines/:id" :patch]
+             ["/months/:ym/lines" :post] ["/months/:ym/lines/:id" :put]
+             ["/months/:ym/lines/:id" :delete] ["/months/:ym/lines/:id/half" :put]}
            (set (map (juxt first second) endpoints))))
     (doseq [[path method params responses] endpoints]
       (testing (str method " " path)
@@ -470,3 +472,278 @@
       (doseq [t tables]
         (is (= 0 (:n (db/table-exists ds {:name t}))) (str "down drops " t)))
       (is (= 1 (:n (db/table-exists ds {:name "bills"}))) "and leaves bills"))))
+
+;; --- month edits: one-off lines and moving a line ----------------------------
+
+(defn- lines-path [ym] (str "/api/months/" ym "/lines"))
+
+(defn- half-path [ym id] (str (line-path ym id) "/half"))
+
+(defn- add-one-off! [sys ym body]
+  (let [resp (http-post sys (lines-path ym) body)]
+    (assert (= 201 (:status resp)) (pr-str resp))
+    (:json resp)))
+
+(defn- month-body [sys ym]
+  (:json (http-get sys (str "/api/months/" ym))))
+
+(defn- error-starts-with? [resp field]
+  (and (= 400 (:status resp))
+       (json-error? resp)
+       (str/starts-with? (get-in resp [:json :error]) (str field ":"))))
+
+(deftest create-one-off
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          r      (http-post sys (lines-path "2026-12")
+                            {:half "second" :name "  Birthday gift " :amountCents 2500 :dueDay 18
+                             :payLink "  https://shop.example.com/pay "})]
+      (testing "201 with the new Line: no bill, status due, trimmed"
+        (is (= 201 (:status r)))
+        (is (m/validate months/Line (:json r)))
+        (is (int? (get-in r [:json :id])))
+        (is (= {:billId nil :name "Birthday gift" :amountCents 2500 :dueDay 18 :half "second"
+                :payLink "https://shop.example.com/pay" :countsTowardLeftover true :status "due"}
+               (dissoc (:json r) :id))))
+      (testing "it is listed in its half and the totals include it"
+        (let [after (month-body sys "2026-12")]
+          (is (m/validate months/MonthBody after))
+          (is (= (:json r) (line-named after "Birthday gift")))
+          (is (= ["Birthday gift" "Phone"] (map :name (get-in after [:halves :second :lines]))))
+          (is (= (get-in before [:halves :first :totals]) (get-in after [:halves :first :totals])))
+          (is (= {:billsCents 8500 :countedCents 8500 :incomeCents 10000 :leftoverCents 1500}
+                 (get-in after [:halves :second :totals])))
+          (is (= (+ 2500 (get-in before [:totals :billsCents])) (get-in after [:totals :billsCents])))))
+      (testing "defaults: due day is the half's first day, counts toward leftover, blank pay link is null"
+        (let [a (add-one-off! sys "2026-12" {:half "first" :name "A" :amountCents 1})
+              b (add-one-off! sys "2026-12" {:half "second" :name "B" :amountCents 1 :dueDay nil
+                                             :payLink "   " :countsTowardLeftover false})]
+          (is (= [1 true nil] ((juxt :dueDay :countsTowardLeftover :payLink) a)))
+          (is (= [15 false nil] ((juxt :dueDay :countsTowardLeftover :payLink) b)))
+          (is (= b (line-named (month-body sys "2026-12") "B")))))
+      (testing "status, billId and id in the body are ignored"
+        (let [c (add-one-off! sys "2026-12" {:half "first" :name "C" :amountCents 1
+                                             :status "paid" :billId 1 :id 1})]
+          (is (= "due" (:status c)))
+          (is (nil? (:billId c)))
+          (is (not= 1 (:id c))))))))
+
+(deftest one-off-counts-toward-leftover-only-when-flagged
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (get-in (pay-run-fixture! sys) [:halves :first :totals])]
+      (add-one-off! sys "2026-12" {:half "first" :name "Counted" :amountCents 1000})
+      (add-one-off! sys "2026-12" {:half "first" :name "Not counted" :amountCents 300
+                                   :countsTowardLeftover false})
+      (is (= {:billsCents    (+ (:billsCents before) 1300)
+              :countedCents  (+ (:countedCents before) 1000)
+              :incomeCents   (:incomeCents before)
+              :leftoverCents (- (:leftoverCents before) 1000)}
+             (get-in (month-body sys "2026-12") [:halves :first :totals]))))))
+
+(deftest bad-one-off-creates-are-400
+  (with-system [sys (ts/temp-db-path)]
+    (create-month! sys "2027-04")
+    (create-month! sys "2027-02")
+    (create-month! sys "2028-02")
+    (let [ok {:half "first" :name "Gift" :amountCents 100}]
+      (doseq [[field ym body] [["half" "2027-04" (dissoc ok :half)]
+                               ["half" "2027-04" (assoc ok :half "third")]
+                               ["half" "2027-04" (assoc ok :half nil)]
+                               ["name" "2027-04" (assoc ok :name "")]
+                               ["name" "2027-04" (assoc ok :name "   ")]
+                               ["name" "2027-04" (dissoc ok :name)]
+                               ["amountCents" "2027-04" (assoc ok :amountCents -1)]
+                               ["amountCents" "2027-04" (assoc ok :amountCents 12.5)]
+                               ["amountCents" "2027-04" (assoc ok :amountCents 5.0)]
+                               ["amountCents" "2027-04" (assoc ok :amountCents "100")]
+                               ["amountCents" "2027-04" (dissoc ok :amountCents)]
+                               ["dueDay" "2027-04" (assoc ok :dueDay 0)]
+                               ["dueDay" "2027-04" (assoc ok :dueDay 31)]
+                               ["dueDay" "2027-04" (assoc ok :dueDay 2.5)]
+                               ["dueDay" "2027-02" (assoc ok :dueDay 29)]
+                               ["dueDay" "2028-02" (assoc ok :dueDay 30)]
+                               ["payLink" "2027-04" (assoc ok :payLink "ftp://x.example.com")]
+                               ["payLink" "2027-04" (assoc ok :payLink "example.com")]
+                               ["payLink" "2027-04" (assoc ok :payLink "https://")]]]
+        (testing (str ym " " (pr-str body))
+          (is (error-starts-with? (http-post sys (lines-path ym) body) field)))))
+    (testing "the last day of the month is fine"
+      (is (= 30 (:dueDay (add-one-off! sys "2027-04" {:half "second" :name "X" :amountCents 1 :dueDay 30}))))
+      (is (= 29 (:dueDay (add-one-off! sys "2028-02" {:half "second" :name "X" :amountCents 1 :dueDay 29})))))
+    (testing "a body that is not an object, and malformed JSON"
+      (is (= 400 (:status (http-post sys (lines-path "2027-04") [1 2]))))
+      (is (= 400 (:status (http-post sys (lines-path "2027-04") "{nope")))))
+    (testing "only the two valid ones were stored"
+      (is (= [] (all-lines (month-body sys "2027-02"))))
+      (is (= ["X"] (map :name (all-lines (month-body sys "2027-04"))))))
+    (testing "a month that is not stored is 404, a malformed one 400"
+      (let [r (http-post sys (lines-path "2027-05") {:half "first" :name "Gift" :amountCents 1})]
+        (is (= 404 (:status r)))
+        (is (= {:error "budget month not found"} (:json r))))
+      (is (= 400 (:status (http-post sys (lines-path "2027-13") {:half "first" :name "Gift" :amountCents 1})))))))
+
+(deftest edit-one-off
+  (with-system [sys (ts/temp-db-path)]
+    (let [dec  (pay-run-fixture! sys)
+          gift (add-one-off! sys "2026-12" {:half "second" :name "Gift" :amountCents 2500 :dueDay 18
+                                            :payLink "https://shop.example.com"})
+          path (line-path "2026-12" (:id gift))]
+      (http-patch sys path {:status "submitted"})
+      (testing "200 with every editable field replaced; status and half in the body ignored"
+        (let [r (http-put sys path {:name " Gift card " :amountCents 4000 :dueDay 20
+                                    :payLink "" :countsTowardLeftover false
+                                    :status "paid" :half "first"})]
+          (is (= 200 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= {:id (:id gift) :billId nil :name "Gift card" :amountCents 4000 :dueDay 20
+                  :half "second" :payLink nil :countsTowardLeftover false :status "submitted"}
+                 (:json r)))
+          (is (= (:json r) (line-named (month-body sys "2026-12") "Gift card")))))
+      (testing "omitted optional fields take the create defaults; dueDay the current half's first day"
+        (let [r (http-put sys path {:name "Gift" :amountCents 100})]
+          (is (= 200 (:status r)))
+          (is (= [15 true nil "second"] ((juxt :dueDay :countsTowardLeftover :payLink :half) (:json r))))))
+      (testing "the same rules as create"
+        (doseq [[field body] [["name" {:name " " :amountCents 1}]
+                              ["amountCents" {:name "Gift" :amountCents -5}]
+                              ["dueDay" {:name "Gift" :amountCents 1 :dueDay 32}]
+                              ["payLink" {:name "Gift" :amountCents 1 :payLink "mailto:a@b.c"}]]]
+          (testing (pr-str body)
+            (is (error-starts-with? (http-put sys path body) field))))
+        (is (= 100 (:amountCents (line-named (month-body sys "2026-12") "Gift"))) "nothing changed"))
+      (testing "a copied line is 409 and unchanged"
+        (let [rent* (line-named dec "Rent")
+              r     (http-put sys (line-path "2026-12" (:id rent*)) {:name "Hacked" :amountCents 1})]
+          (is (= 409 (:status r)))
+          (is (json-error? r))
+          (is (= rent* (line-named (month-body sys "2026-12") "Rent")))))
+      (testing "an unknown line, a line of another month, a month not stored"
+        (create-month! sys "2026-11")
+        (doseq [p [(line-path "2026-12" 9999) (line-path "2026-11" (:id gift))]]
+          (let [r (http-put sys p {:name "X" :amountCents 1})]
+            (is (= 404 (:status r)) p)
+            (is (= {:error "budget line not found"} (:json r)))))
+        (is (= {:error "budget month not found"}
+               (:json (http-put sys (line-path "2027-05" (:id gift)) {:name "X" :amountCents 1}))))))))
+
+(deftest delete-one-off
+  (with-system [sys (ts/temp-db-path)]
+    (let [dec    (pay-run-fixture! sys)
+          gift   (add-one-off! sys "2026-12" {:half "first" :name "Gift" :amountCents 2500})
+          path   (line-path "2026-12" (:id gift))]
+      (testing "a copied line is 409 and remains"
+        (let [r (http-delete sys (line-path "2026-12" (:id (line-named dec "Rent"))))]
+          (is (= 409 (:status r)))
+          (is (json-error? r))
+          (is (some? (line-named (month-body sys "2026-12") "Rent")))))
+      (testing "a one-off of another month is 404"
+        (create-month! sys "2026-11")
+        (is (= 404 (:status (http-delete sys (line-path "2026-11" (:id gift))))))
+        (is (some? (line-named (month-body sys "2026-12") "Gift"))))
+      (testing "a one-off is 204 and gone, and the totals drop back"
+        (let [r (http-delete sys path)]
+          (is (= 204 (:status r)))
+          (is (str/blank? (:body r))))
+        (is (nil? (line-named (month-body sys "2026-12") "Gift")))
+        (is (= dec (month-body sys "2026-12"))))
+      (testing "twice, or an unknown line, is 404"
+        (is (= 404 (:status (http-delete sys path))))
+        (is (= {:error "budget line not found"} (:json (http-delete sys (line-path "2026-12" 9999)))))))))
+
+(deftest patch-works-on-a-one-off
+  (with-system [sys (ts/temp-db-path)]
+    (pay-run-fixture! sys)
+    (let [gift (add-one-off! sys "2026-12" {:half "first" :name "Gift" :amountCents 2500})
+          path (line-path "2026-12" (:id gift))
+          r    (http-patch sys path {:status "paid" :amountCents 3000})]
+      (is (= 200 (:status r)))
+      (is (= (assoc gift :status "paid" :amountCents 3000) (:json r)))
+      (is (= (:json r) (line-named (month-body sys "2026-12") "Gift")))
+      (testing "PATCH still strips name, half and dueDay"
+        (is (= 200 (:status (http-patch sys path {:status "due" :name "X" :half "second" :dueDay 9}))))
+        (is (= (assoc gift :amountCents 3000) (line-named (month-body sys "2026-12") "Gift")))))))
+
+(deftest move-a-line-to-the-other-half
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          rent*  (line-named before "Rent")
+          path   (half-path "2026-12" (:id rent*))]
+      (http-patch sys (line-path "2026-12" (:id rent*)) {:status "submitted"})
+      (testing "200 with only the half changed"
+        (let [r (http-put sys path {:half "second"})]
+          (is (= 200 (:status r)))
+          (is (m/validate months/Line (:json r)))
+          (is (= (assoc rent* :half "second" :status "submitted") (:json r)))))
+      (testing "GET lists it in its new half; both halves' totals move, the month total does not"
+        (let [after (month-body sys "2026-12")]
+          (is (= ["Card" "Savings"] (map :name (get-in after [:halves :first :lines]))))
+          (is (= ["Rent" "Phone"] (map :name (get-in after [:halves :second :lines]))))
+          (is (= {:billsCents 24599 :countedCents 4599 :incomeCents 250000 :leftoverCents 245401}
+                 (get-in after [:halves :first :totals])))
+          (is (= {:billsCents 156000 :countedCents 156000 :incomeCents 10000 :leftoverCents -146000}
+                 (get-in after [:halves :second :totals])))
+          (is (= (:totals before) (:totals after)))))
+      (testing "moving to the half it is already in changes nothing"
+        (let [ds    (get-in sys [:database :datasource])
+              row   (fn [] (first (filter #(= (:id rent*) (:id %))
+                                          (db.months/lines-by-month ds {:budget_month_id 1}))))
+              r0    (row)
+              r     (http-put sys path {:half "second"})]
+          (is (= 200 (:status r)))
+          (is (= (assoc rent* :half "second" :status "submitted") (:json r)))
+          (is (= r0 (row)) "the row, updated_at included, is untouched")))
+      (testing "and back"
+        (is (= "first" (get-in (http-put sys path {:half "first"}) [:json :half])))
+        (is (= (get-in before [:halves :first :totals])
+               (get-in (month-body sys "2026-12") [:halves :first :totals]))))
+      (testing "a one-off moves too"
+        (let [gift (add-one-off! sys "2026-12" {:half "first" :name "Gift" :amountCents 2500})
+              r    (http-put sys (half-path "2026-12" (:id gift)) {:half "second"})]
+          (is (= 200 (:status r)))
+          (is (= (assoc gift :half "second") (:json r)) "due day and every other field unchanged"))))))
+
+(deftest a-move-never-changes-the-bill
+  (with-system [sys (ts/temp-db-path)]
+    (let [bill   (create-bill! sys rent)
+          dec    (create-month! sys "2026-12")
+          line   (line-named dec "Rent")]
+      (is (= 200 (:status (http-put sys (half-path "2026-12" (:id line)) {:half "second"}))))
+      (testing "GET /api/bills shows the same half"
+        (is (= "first" (:half (first (get-in (http-get sys "/api/bills") [:json :bills])))))
+        (is (= bill (:json (http-get sys (str "/api/bills/" (:id bill)))))))
+      (testing "the next month copies the bill into its own half"
+        (let [jan (create-month! sys "2027-01")]
+          (is (= ["Rent"] (map :name (get-in jan [:halves :first :lines]))))
+          (is (= [] (get-in jan [:halves :second :lines])))))
+      (testing "December keeps the move"
+        (is (= ["Rent"] (map :name (get-in (month-body sys "2026-12") [:halves :second :lines]))))))))
+
+(deftest bad-moves
+  (with-system [sys (ts/temp-db-path)]
+    (let [before (pay-run-fixture! sys)
+          id     (:id (line-named before "Rent"))]
+      (doseq [body [{} {:half "third"} {:half nil} {:half "FIRST"} [1 2]]]
+        (testing (pr-str body)
+          (let [r (http-put sys (half-path "2026-12" id) body)]
+            (is (= 400 (:status r)))
+            (is (json-error? r))
+            (when (map? body) (is (error-starts-with? r "half"))))))
+      (testing "unknown line, line of another month, month not stored, malformed month"
+        (create-month! sys "2026-11")
+        (is (= {:error "budget line not found"}
+               (:json (http-put sys (half-path "2026-12" 9999) {:half "first"}))))
+        (is (= 404 (:status (http-put sys (half-path "2026-11" id) {:half "second"}))))
+        (is (= {:error "budget month not found"}
+               (:json (http-put sys (half-path "2027-05" id) {:half "first"}))))
+        (is (= 400 (:status (http-put sys (half-path "2026-13" id) {:half "first"})))))
+      (is (= before (month-body sys "2026-12")) "nothing changed"))))
+
+(deftest one-offs-are-never-copied
+  (with-system [sys (ts/temp-db-path)]
+    (create-bill! sys rent)
+    (create-month! sys "2026-12")
+    (add-one-off! sys "2026-12" {:half "first" :name "Gift" :amountCents 2500})
+    (add-one-off! sys "2026-12" {:half "second" :name "Repair" :amountCents 9000})
+    (let [jan (create-month! sys "2027-01")]
+      (is (= ["Rent"] (map :name (all-lines jan))))
+      (is (every? some? (map :billId (all-lines jan)))))))

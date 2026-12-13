@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { PencilIcon } from 'lucide-react'
+import { ArrowLeftRightIcon, PencilIcon, PlusIcon } from 'lucide-react'
 import type { Half } from '@/api/bills'
 import type { HalfBody, Line } from '@/api/months'
 import { Badge } from '@/components/ui/badge'
@@ -10,21 +10,36 @@ import { halfProgress, progressLabel } from '@/lib/month'
 import { cn } from '@/lib/utils'
 import { IncomeEditor } from './IncomeEditor'
 import { LineAmountEditor } from './LineAmountEditor'
+import { OneOffDialog } from './OneOffDialog'
 import { StatusControl } from './StatusControl'
 import { TotalsBlock } from './TotalsBlock'
-import { useUpdateLine } from './useMonth'
+import { useMoveLine, useUpdateLine } from './useMonth'
 
 export const HALVES: { half: Half; title: string; paidFrom: string }[] = [
   { half: 'first', title: 'First half', paidFrom: 'Paid from the paycheck on the 30th, worked on the 1st' },
   { half: 'second', title: 'Second half', paidFrom: 'Paid from the paycheck on the 15th, worked on the 16th' },
 ]
 
+const otherHalf = (half: Half): Half => (half === 'first' ? 'second' : 'first')
+
+/** The title of `half`, e.g. "First half". */
+const halfTitle = (half: Half) => HALVES.find((h) => h.half === half)!.title
+
 /** The id of a half's section, the target of "Go to current pay run". */
 export const halfSectionId = (half: Half) => `${half}-half`
 
+/**
+ * One line of a half. A copied line edits its amount inline (this month only);
+ * a one-off line (no source bill) opens the one-off dialog instead, where it can
+ * also be removed. Every line can move to the other half for this month only.
+ */
 function LineRow({ ym, line }: { ym: string; line: Line }) {
   const notCounted = !line.countsTowardLeftover
+  const oneOff = line.billId === null
   const status = useUpdateLine(ym, line.id)
+  const move = useMoveLine(ym, line.id)
+  const target = otherHalf(line.half)
+  const moveLabel = `Move ${line.name} to the ${target} half`
   const [editing, setEditing] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const openEditor = () => setEditing(true)
@@ -33,6 +48,7 @@ function LineRow({ ym, line }: { ym: string; line: Line }) {
     // Put focus back where the owner started, once the button is back.
     requestAnimationFrame(() => editButton.current?.focus())
   }
+  const editLabel = oneOff ? `Edit ${line.name}` : `Edit amount for ${line.name}`
   return (
     // Mobile: two rows on a fixed 3-column grid (day | name | amount, then
     // Pay/– under the name and the badge right-aligned under the amount).
@@ -47,6 +63,7 @@ function LineRow({ ym, line }: { ym: string; line: Line }) {
       <span className="col-start-1 row-start-1 text-sm tabular-nums">{ordinal(line.dueDay)}</span>
       <span className="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center gap-2">
         <span className={cn('font-medium', notCounted && 'font-normal')}>{line.name}</span>
+        {oneOff && <Badge variant="secondary">One-off</Badge>}
         {notCounted && (
           <Badge variant="outline" className="text-muted-foreground">
             Not counted
@@ -55,12 +72,24 @@ function LineRow({ ym, line }: { ym: string; line: Line }) {
       </span>
       <span className="col-start-3 row-start-1 flex items-center justify-end gap-1">
         <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={moveLabel}
+          title={`Move to the ${target} half (this month only)`}
+          disabled={move.isPending}
+          onClick={() => move.mutate(target)}
+          className="text-muted-foreground"
+        >
+          <ArrowLeftRightIcon aria-hidden="true" />
+        </Button>
+        <Button
           ref={editButton}
           variant="ghost"
           size="icon-xs"
-          aria-label={`Edit amount for ${line.name}`}
-          title="Edit this month’s amount"
-          aria-expanded={editing}
+          aria-label={editLabel}
+          title={oneOff ? 'Edit this one-off item' : 'Edit this month’s amount'}
+          aria-expanded={oneOff ? undefined : editing}
+          aria-haspopup={oneOff ? 'dialog' : undefined}
           onClick={openEditor}
           className="text-muted-foreground"
         >
@@ -70,7 +99,7 @@ function LineRow({ ym, line }: { ym: string; line: Line }) {
         <span
           data-slot="amount"
           onClick={openEditor}
-          title="Click to edit this month’s amount"
+          title={oneOff ? 'Click to edit this one-off item' : 'Click to edit this month’s amount'}
           className="cursor-pointer text-right font-medium tabular-nums hover:underline hover:underline-offset-4"
         >
           {formatCents(line.amountCents)}
@@ -94,14 +123,30 @@ function LineRow({ ym, line }: { ym: string; line: Line }) {
       <span data-slot="status" className="col-start-3 row-start-2 justify-self-end sm:col-start-5 sm:row-start-1">
         <StatusControl line={line} onChange={(next) => status.mutate({ status: next })} />
       </span>
-      {editing && (
-        <div className="col-span-full py-1 sm:col-start-2">
-          <LineAmountEditor ym={ym} line={line} onDone={closeEditor} />
-        </div>
+      {oneOff ? (
+        <OneOffDialog
+          open={editing}
+          onOpenChange={(open) => (open ? openEditor() : setEditing(false))}
+          ym={ym}
+          half={line.half}
+          halfTitle={halfTitle(line.half)}
+          line={line}
+        />
+      ) : (
+        editing && (
+          <div className="col-span-full py-1 sm:col-start-2">
+            <LineAmountEditor ym={ym} line={line} onDone={closeEditor} />
+          </div>
+        )
       )}
       {status.isError && (
         <p role="alert" className="col-span-full text-sm text-destructive sm:col-start-2">
           Could not update {line.name}: {status.error.message}
+        </p>
+      )}
+      {move.isError && (
+        <p role="alert" className="col-span-full text-sm text-destructive sm:col-start-2">
+          Could not move {line.name}: {move.error.message}
         </p>
       )}
     </li>
@@ -129,6 +174,7 @@ export function HalfSection({
   current?: boolean
 }) {
   const headingId = `month-${half}-half`
+  const [adding, setAdding] = useState(false)
   const progress = halfProgress(body.lines)
   const leftover = body.totals.leftoverCents
   return (
@@ -171,6 +217,14 @@ export function HalfSection({
         </div>
       </div>
       <Card className="gap-0 py-0">
+        <div className="flex items-center justify-between border-b px-4 py-2">
+          <h3 className="text-sm font-semibold">Bills</h3>
+          <Button variant="outline" size="sm" onClick={() => setAdding(true)} aria-label={`Add item to ${title}`}>
+            <PlusIcon aria-hidden="true" />
+            Add item
+          </Button>
+        </div>
+        <OneOffDialog open={adding} onOpenChange={setAdding} ym={ym} half={half} halfTitle={title} />
         {body.lines.length === 0 ? (
           <p className="px-4 py-3 text-sm text-muted-foreground">No bills in this half.</p>
         ) : (

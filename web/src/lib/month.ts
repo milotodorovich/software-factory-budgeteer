@@ -34,6 +34,16 @@ export function shiftYm(ym: string, delta: number): string {
 export const nextYm = (ym: string) => shiftYm(ym, 1)
 export const prevYm = (ym: string) => shiftYm(ym, -1)
 
+/** The number of days in `ym`: 30 for "2027-04", 28 for "2027-02", 29 for "2028-02". */
+export function lastDay(ym: string): number {
+  const [year, month] = ym.split('-').map(Number)
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0
+    return leap ? 29 : 28
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31
+}
+
 /** "2026-12" -> "December 2026". */
 export function ymLabel(ym: string): string {
   const [year, month] = ym.split('-').map(Number)

@@ -4,11 +4,15 @@ import { ApiError } from './client'
 import {
   createIncome,
   createMonth,
+  createOneOff,
   deleteIncome,
+  deleteOneOff,
   getMonth,
   listMonths,
+  moveLine,
   updateIncome,
   updateLine,
+  updateOneOff,
   type BudgetMonth,
 } from './months'
 
@@ -114,5 +118,51 @@ describe('months API functions', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).message).toBe('budget line not found')
     expect((error as ApiError).status).toBe(404)
+  })
+
+  const oneOff = {
+    id: 21, billId: null, name: 'Gift', amountCents: 2500, dueDay: 15, half: 'second',
+    payLink: null, countsTowardLeftover: true, status: 'due',
+  }
+
+  it('createOneOff POSTs the one-off to /api/months/:ym/lines', async () => {
+    const fetchMock = stubFetch(jsonResponse(201, oneOff))
+    const input = {
+      half: 'second' as const, name: 'Gift', amountCents: 2500, dueDay: null,
+      payLink: null, countsTowardLeftover: true,
+    }
+    await expect(createOneOff('2026-12', input)).resolves.toEqual(oneOff)
+    const c = call(fetchMock)
+    expect(c).toMatchObject({ url: '/api/months/2026-12/lines', method: 'POST' })
+    expect(JSON.parse(c.body!)).toEqual(input)
+  })
+
+  it('updateOneOff PUTs the editable fields to /api/months/:ym/lines/:id', async () => {
+    const fetchMock = stubFetch(jsonResponse(200, oneOff))
+    const input = { name: 'Gift', amountCents: 2500, dueDay: 18, payLink: 'https://x.example.com', countsTowardLeftover: false }
+    await expect(updateOneOff('2026-12', 21, input)).resolves.toEqual(oneOff)
+    const c = call(fetchMock)
+    expect(c).toMatchObject({ url: '/api/months/2026-12/lines/21', method: 'PUT' })
+    expect(JSON.parse(c.body!)).toEqual(input)
+  })
+
+  it('deleteOneOff DELETEs /api/months/:ym/lines/:id and accepts a 204', async () => {
+    const fetchMock = stubFetch(new Response(null, { status: 204 }))
+    await expect(deleteOneOff('2026-12', 21)).resolves.toBeUndefined()
+    expect(call(fetchMock)).toMatchObject({ url: '/api/months/2026-12/lines/21', method: 'DELETE', body: undefined })
+  })
+
+  it('deleteOneOff throws a 409 for a copied line', async () => {
+    stubFetch(jsonResponse(409, { error: 'budget line is copied from a bill' }))
+    const error = await deleteOneOff('2026-12', 7).catch((e: unknown) => e)
+    expect((error as ApiError).status).toBe(409)
+  })
+
+  it('moveLine PUTs {half} to /api/months/:ym/lines/:id/half', async () => {
+    const fetchMock = stubFetch(jsonResponse(200, { ...oneOff, half: 'first' }))
+    await expect(moveLine('2026-12', 21, 'first')).resolves.toMatchObject({ half: 'first' })
+    const c = call(fetchMock)
+    expect(c).toMatchObject({ url: '/api/months/2026-12/lines/21/half', method: 'PUT' })
+    expect(JSON.parse(c.body!)).toEqual({ half: 'first' })
   })
 })

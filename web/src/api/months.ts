@@ -6,7 +6,7 @@ export type BillStatus = 'due' | 'submitted' | 'paid'
 /** A budget month's own copy of a bill. Amounts are integer cents. */
 export type Line = {
   id: number
-  /** The source bill; null only for one-off lines (a later feature). */
+  /** The source bill; null for a one-off line (added to this month only, never copied). */
   billId: number | null
   name: string
   amountCents: number
@@ -56,6 +56,22 @@ export type LinePatch =
   | { status: BillStatus; amountCents?: number }
   | { status?: BillStatus; amountCents: number }
 
+/**
+ * A one-off line for one half of one month: no source bill, never copied into
+ * another month. A null dueDay makes the API use the half's first day (1 or 15).
+ */
+export type OneOffInput = {
+  half: Half
+  name: string
+  amountCents: number
+  dueDay: number | null
+  payLink: string | null
+  countsTowardLeftover: boolean
+}
+
+/** A one-off's editable fields; its half changes only through moveLine. */
+export type OneOffUpdate = Omit<OneOffInput, 'half'>
+
 /** Every stored budget month (YYYY-MM), newest first. */
 export async function listMonths(): Promise<string[]> {
   const { months } = await apiGet<{ months: string[] }>('/months')
@@ -93,4 +109,24 @@ export async function deleteIncome(ym: string, id: number): Promise<void> {
 /** Sets a line's status and/or this month's amount; answers the updated line. */
 export function updateLine(ym: string, id: number, patch: LinePatch): Promise<Line> {
   return apiSend<Line>('PATCH', `/months/${ym}/lines/${id}`, patch)
+}
+
+/** Adds a one-off line to a half of budget month `ym`; answers the new line (201). */
+export function createOneOff(ym: string, input: OneOffInput): Promise<Line> {
+  return apiSend<Line>('POST', `/months/${ym}/lines`, input)
+}
+
+/** Replaces a one-off line's editable fields. A copied line answers 409. */
+export function updateOneOff(ym: string, id: number, input: OneOffUpdate): Promise<Line> {
+  return apiSend<Line>('PUT', `/months/${ym}/lines/${id}`, input)
+}
+
+/** Removes a one-off line (204). A copied line answers 409. */
+export async function deleteOneOff(ym: string, id: number): Promise<void> {
+  await apiSend<undefined>('DELETE', `/months/${ym}/lines/${id}`)
+}
+
+/** Moves a line to `half` for this month only; the recurring bill's half is unchanged. */
+export function moveLine(ym: string, id: number, half: Half): Promise<Line> {
+  return apiSend<Line>('PUT', `/months/${ym}/lines/${id}/half`, { half })
 }
